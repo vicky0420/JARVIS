@@ -1,0 +1,57 @@
+{
+  "name": "Navigation Test",
+  "description": "Browser workflow recorded with JARVIS Teach Mode",
+  "created_at": "2026-10-15T17:02:01.172389+00:00",
+  "version": 1,
+  "status": "draft",
+  "steps": [
+    {
+      "action": "click",
+      "element": {
+        "ariaLabel": "",
+        "id": "",
+        "name": "",
+        "placeholder": "",
+        "role": "",
+        "tag": "a",
+        "text": "Reserved Top Level DNS Names",
+        "type": ""
+      },
+      "pageUrl": "https://www.iana.org/help/example-domains",
+      "recordedAt": "2026-10-15T16:30:19.338Z",
+      "targetUrl": "https://www.iana.org/go/rfc2606"
+    },
+    {
+      "action": "click",
+      "element": {
+        "ariaLabel": "",
+        "id": "",
+        "name": "",
+        "placeholder": "",
+        "role": "",
+        "tag": "a",
+        "text": "IANA-managed Reserved Domains",
+        "type": ""
+      },
+      "pageUrl": "https://www.iana.org/help/example-domains",
+      "recordedAt": "2026-10-15T16:30:25.834Z",
+      "targetUrl": "https://www.iana.org/domains/reserved"
+    },
+    {
+      "action": "click",
+      "element": {
+        "ariaLabel": "",
+        "id": "",
+        "name": "",
+        "placeholder": "",
+        "role": "",
+        "tag": "a",
+        "text": "ICANN",
+        "type": ""
+      },
+      "pageUrl": "https://www.iana.org/domains/reserved",
+      "recordedAt": "2026-10-15T16:30:28.726Z",
+      "targetUrl": "http://www.icann.org/"
+    }
+  ]
+}

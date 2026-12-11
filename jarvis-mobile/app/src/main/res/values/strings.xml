@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">JARVIS Mobile</string>
+    <string name="server_url_label">Server Address</string>
+    <string name="pairing_code_label">Pairing Code</string>
+    <string name="connect_button">Connect</string>
+    <string name="disconnect_button">Disconnect</string>
+</resources>

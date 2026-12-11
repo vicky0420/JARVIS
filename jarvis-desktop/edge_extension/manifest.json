@@ -1,0 +1,33 @@
+﻿{
+  "manifest_version": 3,
+  "name": "JARVIS Teach Mode",
+  "version": "0.3.0",
+  "description": "Record supported browser interactions and teach reusable skills to JARVIS.",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "JARVIS Teach Mode",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "recorder.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

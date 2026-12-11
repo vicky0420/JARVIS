@@ -1,0 +1,48 @@
+﻿# Secrets, API keys, pairing tokens, TLS certs
+jarvis-desktop/config/api_keys.json
+jarvis-desktop/config/paired_devices.json
+jarvis-desktop/config/certs/
+jarvis-desktop/config/whatsapp_web/
+**/token*.json
+**/client_secret*.json
+*credentials*.json
+*.key
+*.pem
+*.crt
+*.jks
+*.keystore
+.env
+.env.*
+
+# Personal memory & databases
+jarvis-desktop/memory/long_term.json
+jarvis-desktop/memory/recent_conversation.json
+jarvis-desktop/memory/*.db
+
+# Backups, logs, models, build outputs
+**/backups/
+**/backup_*/
+*.bak
+*.backup
+*.before_*
+jarvis-desktop/models/
+*.log
+logs/
+downloads/
+screenshots/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Android local build files
+jarvis-mobile/**/build/
+jarvis-mobile/.gradle/
+jarvis-mobile/.idea/
+jarvis-mobile/local.properties
+*.iml
+*.apk
+*.aab
+.DS_Store
+Thumbs.db
+desktop.ini
