@@ -1,0 +1,192 @@
+========================================================================
+           J.A.R.V.I.S — COMPLETE CAPABILITIES & SETUP GUIDE
+           Author: Vivek (vicky0420)  |  Version: 1.0.0
+========================================================================
+
+Welcome to J.A.R.V.I.S — a personal AI assistant spanning both your
+Windows PC and Android phone, connected securely over your local Wi-Fi
+or anywhere in the world via Tailscale.
+
+
+========================================================================
+PART 1: FULL CAPABILITIES (WINDOWS DESKTOP + ANDROID MOBILE)
+========================================================================
+
+1. AI VOICE, CHAT & LIVE REASONING (GEMINI)
+   - Real-time bidirectional voice conversation (Gemini Live).
+   - Wake-word listening ("Hey Jarvis" / "Wake up Jarvis") using local
+     OpenWakeWord + Silero VAD + Whisper tiny.en (100% local wake).
+   - Push-to-Talk hotkey (Ctrl + Space) and inline text command input.
+   - Strict English lock (ignores ambient chatter/TV/noise without
+     randomly switching languages unless explicitly asked).
+   - Autonomous multi-step tool chaining (up to 10 steps per request)
+     to inspect state, act, verify, and finish complex tasks.
+   - Live Gemini API Quota Indicator (RPM, TPM, RPD, overall load %)
+     synced between PC and Android, turning red at >= 100% with NO
+     blocking auto-pause or annoying lockouts.
+
+2. PC DYNAMIC ISLAND & HUD (WINDOWS)
+   - Frameless, always-on-top frosted-glass pill anchored top-center
+     (hidden from the Windows taskbar).
+   - Morphs smoothly between Idle, Listening (7 audio-reactive dots),
+     Thinking / Tool Use, and Expanded Quick Command ("Ask Jarvis...").
+   - Drag-and-drop files onto the Island to send to active AI context.
+   - Built-in quick controls: Live Screen Capture toggle, Global Mute
+     (synced across PC, Island, and Android), Close button, and CPU/RAM
+     telemetry badges.
+   - 60 FPS additive glowing blue particle morph transition when opening
+     or minimizing the main Dashboard and Mobile Screen viewer.
+   - Human-in-the-loop Approval Pill (Approve / Deny, 20s auto-deny)
+     for high-impact actions like sending messages or modifying files.
+   - Smart manual Dynamic Island Mode ON/OFF toggle in dashboard header.
+
+3. WINDOWS PC AUTOMATION & SYSTEM CONTROL
+   - Direct app & website launching (YouTube, Chrome, Gmail, VS Code,
+     Blender, WhatsApp, etc.) without Start Menu search loops.
+   - Smart Named Window Control: minimize, maximize, close, focus,
+     and split-screen any window by name.
+   - Live PC Status heartbeat (ONLINE / SLEEPING, LOCKED / UNLOCKED)
+     broadcast every 5 seconds to your phone.
+   - Remote PC Lock & Wake-up (Windows Credential Manager + Wake
+     Listener over Tailscale on port 8766).
+   - Persistent Local SQLite Memory (`jarvis_memory.db`) storing user
+     facts and conversation summaries across restarts.
+   - Bidirectional Smart Clipboard Sync (PC <-> Android) with SHA-256
+     loop prevention and pattern suggestions (OTPs, URLs, tracebacks).
+   - Media controls & Focus Timers.
+   - Clean, read-only/writable split (`%LOCALAPPDATA%\J.A.R.V.I.S\`).
+
+4. CUSTOM SKILL & MCP PLUGIN SYSTEM (WINDOWS)
+   - Dynamically loads local Python FastMCP plugins (`plugins/`) and
+     external MCP servers (`mcp_servers.json`) as isolated subprocesses
+     with live hot-reload from the Plugins & Skills dialog.
+   - Includes built-in custom skills:
+     * sample_utils   (system health, file search, quick notes)
+     * dev_workspace  (VS Code launcher, Git summary)
+     * focus_modes    (coding / 3D modeling / study workspace presets)
+     * media_browser  (media and browser helpers)
+     * mobile_screen  (popup-free scrcpy Android mirror + ADB controls)
+     * remote_screens (PC-to-mobile live screen streaming)
+   - Configured external MCP servers:
+     * filesystem (safe local file access)
+     * playwright (browser automation)
+     * windows-os (Windows OS automation)
+     * blender    (Blender 3D scene control)
+
+5. ANDROID COMPANION APP (J.A.R.V.I.S MOBILE)
+   - Dark Obsidian & Cyan/Gold Stark HUD in Kotlin Jetpack Compose.
+   - Live PC Node Card: shows ONLINE / SLEEPING, LOCKED / UNLOCKED,
+     with 15-second heartbeat timeout and instant LOCK PC button.
+   - Top-bar WAKE UP JARVIS power button (dims when PC is already online).
+   - Tailscale connection indicator with live Tailscale IP readout.
+   - Live API Quota HUD Pill (tap to open full RPM/TPM/RPD breakdown).
+   - Camera Lens Mode:
+     * Live rear-camera preview with tap-to-focus & flashlight toggle.
+     * Snap mode (high-res JPEG for labels, circuits, notes, errors).
+     * Stream mode (~1 FPS live analysis, drops stale frames).
+     * In-memory only (zero temporary photos saved to disk).
+   - Bidirectional Screen Mirroring & Remote Control:
+     * PC -> Mobile: full-screen zoomable remote viewer (tap = click,
+       long-press = right-click, drag, scroll, keyboard).
+     * Mobile -> PC: popup-free scrcpy mirror or remote stream.
+   - Two-Tier Non-Root Mobile Control (for voice commands via PC):
+     * Tier 1 (AccessibilityService): pruned low-token UI tree, tap,
+       click by text, swipe, type text, open app by name, global
+       actions (home, back, recents, notifications, screenshot).
+     * Tier 2 (NotificationListener & Hardware): read/reply to
+       notifications, flashlight toggle, media/volume control, screen
+       brightness, clipboard sync.
+   - Global Mute toggle synced with PC Dashboard & Dynamic Island.
+   - Encrypted credential storage (Android Keystore AES-256 GCM).
+   - Single-step QR Code Pairing (Google Play Services scanner) that
+     auto-configures server address, pairing key, and synced user name.
+
+6. SECURITY, AUTH & PRIVACY
+   - Email/Password account sign-in via Supabase Auth with persistent
+     keyring session (with encrypted fallback at config/session.dat).
+   - Header Profile badge with quick Sign Out.
+   - AES-256-CBC encrypted remote dashboard channel over HTTPS/WSS.
+   - No hardcoded secrets, no hardcoded personal IPs in fresh installs.
+   - Local microphone, memory DB, and Lens frames stay on your devices.
+
+
+========================================================================
+PART 2: STEP-BY-STEP SETUP GUIDE
+========================================================================
+
+1. WINDOWS PC SETUP (J.A.R.V.I.S-Setup.exe)
+------------------------------------------------------------------------
+   a) Download and run: J.A.R.V.I.S-Setup.exe
+   b) If Windows SmartScreen warns you (unsigned indie app), click
+      "More info" -> "Run anyway".
+   c) Follow the installer wizard. Desktop and Start Menu shortcuts
+      are created with the unified J.A.R.V.I.S Arc Reactor icon.
+   d) Launch "J.A.R.V.I.S" from your Desktop shortcut.
+   e) Sign in with your Email & Password (or click "Need an account?
+      Create one").
+   f) On first boot, enter your free Gemini API key from:
+      https://aistudio.google.com/apikey
+      Then click "INITIALISE SYSTEMS".
+   g) All writable user data is stored safely in:
+      %LOCALAPPDATA%\J.A.R.V.I.S\
+
+2. ANDROID PHONE SETUP (J.A.R.V.I.S-Mobile.apk)
+------------------------------------------------------------------------
+   a) Download/copy J.A.R.V.I.S-Mobile.apk onto your Android phone.
+   b) Tap the APK to install.
+      * NOTE (Google Play Protect): Because J.A.R.V.I.S Mobile
+        declares optional Accessibility / Notification permissions,
+        Play Protect may block sideloading from File Manager.
+        To install:
+          1. Open Google Play Store -> Profile icon -> Play Protect
+             -> Gear icon -> turn OFF "Scan apps with Play Protect".
+          2. Install J.A.R.V.I.S-Mobile.apk.
+          3. Turn Play Protect back ON afterward if you like.
+        (Alternatively, install over USB with:
+         adb install -r "J.A.R.V.I.S-Mobile.apk")
+
+3. CONNECTING PHONE TO PC (WI-FI OR TAILSCALE)
+------------------------------------------------------------------------
+   Option A — Same Wi-Fi / LAN:
+     Connect both your Windows PC and Android phone to the same Wi-Fi.
+
+   Option B — Anywhere over Mobile Data (Recommended):
+     1. Install free Tailscale on both PC and Android:
+        https://tailscale.com/download
+     2. Sign in to the same Tailscale account on both and turn it ON.
+
+   Pairing Steps:
+     1. On Windows J.A.R.V.I.S, click the Mobile Link / Remote button
+        to show the QR code and 1-time pairing key.
+     2. On J.A.R.V.I.S Mobile, open Settings (gear icon) ->
+        Device Pairing.
+     3. Tap "SCAN PAIRING QR CODE" and scan the QR code on your PC.
+        (Or enter Server Address & Pairing Key manually.)
+     4. Top-left status turns green ("CONNECTED") and your PC Node
+        card begins updating live.
+
+4. OPTIONAL MOBILE PERMISSIONS
+------------------------------------------------------------------------
+   Open J.A.R.V.I.S Mobile -> Settings and enable only what you use:
+   - Camera               : Camera Lens Mode (Snap & Stream)
+   - Microphone           : Phone voice commands
+   - Notifications        : Read/reply to alerts via voice
+   - Accessibility        : Hands-free tap, scroll & app launching
+
+5. TROUBLESHOOTING
+------------------------------------------------------------------------
+   - Phone can't reach PC:
+     * Allow TCP port 8000 in Windows Firewall.
+     * Make sure Tailscale is ON on both devices when off Wi-Fi.
+   - Switch or sign out of account:
+     * Click the profile badge in the top-right header of the Windows
+       dashboard -> Sign Out.
+   - Updating to a newer version:
+     * Simply run the newest J.A.R.V.I.S-Setup.exe. Your API key,
+       settings, and memory in %LOCALAPPDATA%\J.A.R.V.I.S\ are kept.
+
+
+========================================================================
+Author: Vivek (vicky0420)
+GitHub: https://github.com/vicky0420/JARVIS
+========================================================================
