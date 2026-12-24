@@ -1,55 +1,64 @@
-# JARVIS — Personal AI Assistant (Windows + Android)
+# J.A.R.V.I.S
 
-**Author:** Vivekanand Konkati ([@vicky0420](https://github.com/vicky0420))  
-**Platforms:** Windows 11 & Android  
-**Stack:** Python · Kotlin · Jetpack Compose · Google Gemini Live API · FastAPI · Tailscale  
+**Cross-Platform Personal AI Assistant — Windows Desktop + Android Companion**
 
----
-
-## Overview
-
-JARVIS is a unified personal AI assistant spanning a **Windows 11 desktop host** and a **native Android companion app**. The Windows desktop core handles real-time voice conversation, computer automation, persistent memory, and remote orchestration over Tailscale, while the Android companion provides a Stark HUD mobile interface with live voice streaming, background link persistence, incoming call alerts, and remote device control.
+Built and maintained by **Vivek ([`@vicky0420`](https://github.com/vicky0420))**
 
 ---
 
-## Repository Structure
+## Hi, I'm Vivek
 
-```text
-JARVIS/
-├── jarvis-desktop/   # Windows Desktop AI Assistant (Python, Gemini Live, FastAPI, OpenWakeWord + Whisper)
-└── jarvis-mobile/    # Native Android Companion App (Kotlin, Jetpack Compose, Stark HUD UI)
-```
+I built **J.A.R.V.I.S** to turn my Windows PC and Android phone into a single, seamless voice-first workspace — fast enough for everyday automation, lightweight enough to run on my own hardware, and accessible anywhere over Tailscale.
 
----
+Instead of relying on cloud hubs or heavy third-party ecosystems, J.A.R.V.I.S keeps control direct: real-time **Gemini Live** voice, a floating **PC Dynamic Island**, an extensible **MCP skill/plugin engine**, and a Stark-HUD **Android companion** that stays linked to the desktop over encrypted WebSockets.
 
-## Key Capabilities
-
-### `jarvis-desktop/` — Windows Desktop Assistant
-- **Real-Time Voice & Vision:** Bidirectional audio with Gemini Live, barge-in interruption, and screen/camera analysis (`main.py`, `ui.py`).
-- **Offline Wake-Word Launcher:** Background listener supporting **"Wake up Jarvis"** (Silero VAD + offline `faster-whisper tiny.en`) and **"Hey Jarvis"** (`openwakeword`) with sleep/wake audio recovery (`jarvis_listener.py`).
-- **Persistent Memory & Rules:** Cross-session conversation recall, trusted call contacts, standing user directives, and mistake-correction lessons (`memory/memory_manager.py`).
-- **Call Voice Bridge:** Routes synthesized JARVIS replies directly into a Windows virtual call microphone line (`core/call_bridge.py`).
-- **Action & Plugin System:** Modular desktop control, browser automation, file operations, web search, and FastAPI/WebSocket server (`dashboard/server.py`).
-
-### `jarvis-mobile/` — Android Companion App
-- **Stark HUD Interface & Arc Reactor Icon:** Dark obsidian-and-cyan Jetpack Compose UI with animated Arc Reactor core, cut-corner message cards, matching Pairing & Settings screens, and custom adaptive launcher icon.
-- **Hands-Free & Manual Voice:** Continuous `LIVE` voice mode toggle, tap-to-talk manual mic, and phone audio playback in JARVIS's voice.
-- **Background Service & Auto-Reconnect:** Foreground keep-alive service (`JarvisLinkService`) with persistent device pairing over Tailscale HTTPS/WebSockets.
-- **Incoming Call Alerts & Controls:** Announces cellular and app callers aloud on PC, and supports remote **Pick Up**, **Decline**, **Mute**, and **Hang Up** controls.
-- **Remote Phone Controls:** Battery/network/storage/ringer telemetry, Find My Phone alarm, flashlight, clipboard sync, URL/app launch, media playback controls, notification reading & confirmed replies, DND/ringer control, GPS location, alarms/timers, and contact-aware calling.
+> **New here?** Check out **[How J.A.R.V.I.S Works (Architecture & Flowcharts)](./ARCHITECTURE.md)** or grab the latest installers from **[Releases (v1.0.0)](https://github.com/vicky0420/JARVIS/releases/tag/v1.0.0)** along with **`JARVIS_SETUP_AND_CAPABILITIES.txt`**.
 
 ---
 
-## Local Setup Notes
+## Downloads (v1.0.0)
 
-Private configuration files—including API keys, Android pairing tokens, TLS private keys/certificates, personal memory databases, and runtime logs—are strictly excluded via `.gitignore`.
-
-1. **Windows (`jarvis-desktop/`):** Install dependencies (`pip install -r requirements.txt`), add your Gemini API key under `config/api_keys.json`, and run `python main.py`.
-2. **Android (`jarvis-mobile/`):** Open in Android Studio (JDK 17, Min SDK 26, Target SDK 35), build/install onto your device, configure your PC's Tailscale server URL in Settings, and pair via Device Pairing.
+| Platform | File | Notes |
+|---|---|---|
+| **Windows 10/11** | `J.A.R.V.I.S-Setup.exe` | One-click installer with Desktop & Start Menu shortcuts |
+| **Android 8.0+** | `J.A.R.V.I.S-Mobile.apk` | Stark HUD companion with built-in QR pairing scanner |
+| **Guide & Features** | `JARVIS_SETUP_AND_CAPABILITIES.txt` | Combined full capabilities list + step-by-step setup guide |
 
 ---
 
-## Attribution
+## Our Short Journey
 
-- Created, extended, and maintained by **Vivekanand Konkati** (`@vicky0420`).
-- `jarvis-desktop/` builds upon the open-source *Mark LV* desktop assistant foundation (see `jarvis-desktop/LICENSE`).
+J.A.R.V.I.S evolved step by step from a simple desktop script into a tightly connected dual-device assistant:
+
+1. **Core Desktop & Mobile Link** — Started with a PyQt6 dashboard, Gemini Live voice, and an Android companion connected over Tailscale with live **PC Node status** (`ONLINE` / `SLEEPING`, `LOCKED` / `UNLOCKED`), remote Lock, and Tailscale Wake.
+2. **Vision & Smarter PC Control** — Added **Camera Lens Mode** (`Snap` & `Stream`) on Android, replaced slow Start-Menu search loops with direct app/URL launching, and built **Smart Named Window Control**.
+3. **PC Dynamic Island & Particle Morph** — Built a frameless frosted-glass **Dynamic Island** with audio-reactive listening dots, live screen capture toggle, global synced **Mute** (PC + Island + Mobile), and a 60 FPS additive **glowing blue particle morph** engine with wall-clock timing.
+4. **Non-Root Mobile Control & Memory** — Added two-tier Android control (`AccessibilityService` + `NotificationListener`), multi-step autonomous tool chaining with a Dynamic Island **Approval Pill**, **bidirectional smart clipboard sync**, and persistent **SQLite memory**.
+5. **Extensible MCP Ecosystem** — Integrated the official **Model Context Protocol (MCP)** with isolated `FastMCP` plugins (`dev_workspace`, `focus_modes`, `sample_utils`, `mobile_screen`, `remote_screens`) and external servers (`filesystem`, `playwright`, `windows-os`, `blender`).
+6. **Production Polish & Release** — Added unified **Arc Reactor branding**, **Supabase Email Auth**, **single-scan QR pairing** with user profile sync, `%LOCALAPPDATA%` writable storage for `Program Files` installs, pre-deployment audits, and packaged **`J.A.R.V.I.S-Setup.exe`** + **`J.A.R.V.I.S-Mobile.apk`**.
+
+---
+
+## Key Highlights
+
+- **Real-time Voice + Wake Word** — Local `OpenWakeWord` + `Silero VAD` + `Whisper tiny.en` + `Gemini Live`
+- **Floating Dynamic Island** — Reactive listening dots, inline quick commands, file drag-and-drop, approval pill, CPU/RAM badges
+- **Bidirectional Screen Mirroring** — `scrcpy` phone mirror on PC & live `mss` PC remote viewer on Android
+- **Camera Lens Mode** — Point your phone at circuits, labels, notes, or errors for instant voice & text analysis
+- **Non-Root Remote Phone Control** — Low-token UI tree inspection, tap, swipe, type, app launch, notifications, flashlight, media, brightness
+- **Custom MCP Skills** — Hot-reloadable local Python plugins + external MCP servers
+- **Seamless Sync** — Live PC status, global Mute, API Quota Indicator, Smart Clipboard, and QR user-profile pairing
+
+---
+
+## Documentation
+
+- **[`ARCHITECTURE.md`](./ARCHITECTURE.md)** — Visual system diagrams, voice/agent sequence charts, screen bridge & auth flows
+- **[`JARVIS_SETUP_AND_CAPABILITIES.txt`](./JARVIS_SETUP_AND_CAPABILITIES.txt)** — Complete capabilities inventory + setup & troubleshooting guide
+
+---
+
+## Author
+
+**Vivek (`vicky0420`)**
+GitHub: [https://github.com/vicky0420/JARVIS](https://github.com/vicky0420/JARVIS)
