@@ -114,6 +114,24 @@ PART 1: FULL CAPABILITIES (WINDOWS DESKTOP + ANDROID MOBILE)
 PART 2: STEP-BY-STEP SETUP GUIDE
 ========================================================================
 
+0. FASTEST SETUP — USING AN AI CODING AGENT (ANTIGRAVITY / CURSOR / CODEX)
+------------------------------------------------------------------------
+   Using Google Antigravity (example — works identically in Cursor,
+   Codex, or Claude Code):
+     1. Open Antigravity on your Windows PC.
+     2. Connect your Android phone via USB with USB Debugging ON
+        (tap "Allow" on the phone popup).
+     3. Paste this prompt into a new chat:
+
+        Clone https://github.com/vicky0420/JARVIS to my Windows PC and
+        run .\setup_all.ps1 in PowerShell to install Tailscale on both
+        my PC and Android phone, build J.A.R.V.I.S.exe with a Desktop
+        shortcut, and install J.A.R.V.I.S Mobile.apk via ADB.
+
+     4. Approve commands, sign into Tailscale on both devices, sign in
+        to J.A.R.V.I.S, verify your Gemini API key (once per account),
+        and scan the QR pairing code from J.A.R.V.I.S Mobile.
+
 1. WINDOWS PC SETUP (J.A.R.V.I.S-Setup.exe)
 ------------------------------------------------------------------------
    a) Download and run: J.A.R.V.I.S-Setup.exe
@@ -122,13 +140,12 @@ PART 2: STEP-BY-STEP SETUP GUIDE
    c) Follow the installer wizard. Desktop and Start Menu shortcuts
       are created with the unified J.A.R.V.I.S Arc Reactor icon.
    d) Launch "J.A.R.V.I.S" from your Desktop shortcut.
-   e) Sign in with your Email & Password (or click "Need an account?
-      Create one").
-   f) On first boot, enter your free Gemini API key from:
+   e) Sign in with Email & Password (or Continue with Google).
+   f) On first boot for each account, enter your free Gemini API key:
       https://aistudio.google.com/apikey
-      Then click "INITIALISE SYSTEMS".
-   g) All writable user data is stored safely in:
-      %LOCALAPPDATA%\J.A.R.V.I.S\
+      Click "Verify & Continue" (returning accounts skip this wizard!).
+   g) Each user's API key & onboarding status are stored privately at:
+      %APPDATA%\JARVIS\users\<user_id>\config\api_keys.json
 
 2. ANDROID PHONE SETUP (J.A.R.V.I.S-Mobile.apk)
 ------------------------------------------------------------------------
