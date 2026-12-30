@@ -1,48 +1,58 @@
-﻿# Secrets, API keys, pairing tokens, TLS certs
-jarvis-desktop/config/api_keys.json
-jarvis-desktop/config/paired_devices.json
-jarvis-desktop/config/certs/
-jarvis-desktop/config/whatsapp_web/
-**/token*.json
-**/client_secret*.json
+# ── MARK LV — what never belongs in the repository ──────────────────────────
+# Everything listed here is created by the app on first run. A fresh clone with
+# none of it present boots straight to the setup screen, which is the intended
+# first experience — so nothing here needs to be committed, and some of it must
+# never be.
+
+# ── Secrets. Committing any of these publishes them. ──────────────────────────
+config/api_keys.json          # your Gemini API key, plus per-plugin credentials
+config/certs/                 # the dashboard's TLS private key and certificate
+config/whatsapp_web/          # a LINKED WhatsApp session — committing it hands
+                              # somebody your WhatsApp account, not just a key
+**/token*.json                # Google OAuth tokens (Gmail / Calendar plugins)
+**/client_secret*.json        # Google OAuth client secrets
+client_secret_*.json
 *credentials*.json
-*.key
-*.pem
-*.crt
-*.jks
 *.keystore
+*.jks
+session.dat
+config/session.dat
 .env
 .env.*
 
-# Personal memory & databases
-jarvis-desktop/memory/long_term.json
-jarvis-desktop/memory/recent_conversation.json
-jarvis-desktop/memory/*.db
+# ── Personal data the assistant accumulates about you ─────────────────────────
+memory/long_term.json
+memory/*.db
+jarvis_memory.db
+quota_log.json
+config/paired_devices.json
 
-# Backups, logs, models, build outputs
-**/backups/
-**/backup_*/
-*.bak
-*.backup
-*.before_*
-jarvis-desktop/models/
+# ── Python build noise ────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# ── Virtual environments ──────────────────────────────────────────────────────
+.venv/
+venv/
+env/
+ENV/
+
+# ── Editors and operating systems ─────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Runtime output ────────────────────────────────────────────────────────────
 *.log
 logs/
 downloads/
 screenshots/
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-
-# Android local build files
-jarvis-mobile/**/build/
-jarvis-mobile/.gradle/
-jarvis-mobile/.idea/
-jarvis-mobile/local.properties
-*.iml
-*.apk
-*.aab
-.DS_Store
-Thumbs.db
-desktop.ini
