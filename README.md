@@ -6,15 +6,32 @@ Built and maintained by **Vivek ([`@vicky0420`](https://github.com/vicky0420))**
 
 ---
 
-## Install Everything with AI Agent (PC + Mobile + Tailscale)
+## Install Everything with AI Agent (Antigravity, Cursor, Codex, Claude Code)
 
-Have **Antigravity**, **Cursor**, or **Claude Code**? Plug your Android phone into your PC with **USB Debugging enabled** and paste this prompt:
+You don't have to install Python, PyInstaller, Tailscale, or ADB manually — let an AI coding agent (**Antigravity**, **Cursor**, **Codex**, or **Claude Code**) do it for you.
+
+### Example: Using Google Antigravity (Recommended)
+1. **Download & open Antigravity** on your Windows PC.
+2. **Plug in your Android phone** via USB cable and enable **Developer Options → USB Debugging** (tap **Allow** when your phone asks *"Allow USB debugging?"*).
+3. **Open a new chat** in Antigravity and paste this exact prompt:
 
 ```text
-Clone https://github.com/vicky0420/JARVIS and run .\setup_all.ps1 in PowerShell to install and configure Tailscale on both my Windows PC and my USB-connected Android phone, build J.A.R.V.I.S.exe with a Desktop shortcut, and install J.A.R.V.I.S Mobile.apk on my phone.
+Clone https://github.com/vicky0420/JARVIS to my Windows PC and run .\setup_all.ps1 in PowerShell to:
+1. Install and launch Tailscale on both my PC and my USB-connected Android phone.
+2. Create a Python virtual environment, install requirements.txt, build dist\J.A.R.V.I.S\J.A.R.V.I.S.exe, and add a J.A.R.V.I.S shortcut on my Desktop.
+3. Install releases\J.A.R.V.I.S Mobile.apk onto my Android phone via ADB.
+4. Launch J.A.R.V.I.S on both devices and guide me through signing in, verifying my Gemini API key, and scanning the QR pairing code.
 ```
 
-Or run it yourself in PowerShell:
+4. **Approve the commands** Antigravity asks to run, then simply:
+   - Sign in to the same **Tailscale** account on both PC and phone.
+   - Sign in to **J.A.R.V.I.S** (Email/Password or Google) — each account keeps its own private settings & API key automatically.
+   - Enter your free **Gemini API key** (only on first login for each account).
+   - Scan the **QR pairing code** from **J.A.R.V.I.S Mobile** — your Tailscale IP auto-fills and connects in one tap!
+
+> **Using Cursor, Codex, or Claude Code?** Paste the exact same prompt into their agent chat — it works identically.
+
+### Or Run It Yourself in PowerShell
 ```powershell
 git clone https://github.com/vicky0420/JARVIS
 cd JARVIS
