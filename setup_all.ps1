@@ -1,0 +1,102 @@
+﻿# ============================================================
+#  J.A.R.V.I.S — Automated Full Setup (PC + Mobile + Tailscale)
+#  Run in PowerShell:  powershell -ExecutionPolicy Bypass -File .\setup_all.ps1
+# ============================================================
+
+$ErrorActionPreference = "Continue"
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $Root
+
+Write-Host "`n=== 1. PC Tailscale Setup ===" -ForegroundColor Cyan
+$tsExe = "C:\Program Files\Tailscale\tailscale.exe"
+if (-not (Test-Path $tsExe) -and -not (Get-Command tailscale -ErrorAction SilentlyContinue)) {
+    Write-Host "Installing Tailscale via winget..."
+    winget install -e --id Tailscale.Tailscale --accept-package-agreements --accept-source-agreements
+}
+if (Test-Path $tsExe) {
+    Start-Process -FilePath "C:\Program Files\Tailscale\tailscale-ipn.exe" -ErrorAction SilentlyContinue
+    $tsIp = (& $tsExe ip -4 2>$null | Select-Object -First 1)
+    if ($tsIp) {
+        Write-Host "PC Tailscale IP: $tsIp" -ForegroundColor Green
+    } else {
+        Write-Host "Please sign into Tailscale on your PC when the window opens." -ForegroundColor Yellow
+    }
+}
+
+Write-Host "`n=== 2. PC J.A.R.V.I.S Setup ===" -ForegroundColor Cyan
+$py = Get-Command python -ErrorAction SilentlyContinue
+if (-not $py) {
+    Write-Host "Python 3.10+ is required. Install from https://python.org" -ForegroundColor Red
+    exit 1
+}
+
+if (-not (Test-Path ".venv\Scripts\python.exe")) {
+    Write-Host "Creating Python virtual environment (.venv)..."
+    python -m venv .venv
+}
+Write-Host "Installing Python dependencies..."
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller
+
+# Ensure clean writable user config directory (never commits/copies personal keys)
+$cfgDir = Join-Path $env:APPDATA "JARVIS\config"
+New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
+
+Write-Host "Building dist\J.A.R.V.I.S\J.A.R.V.I.S.exe..."
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean J.A.R.V.I.S.spec
+
+# Create Desktop shortcut named J.A.R.V.I.S
+$exePath = Join-Path $Root "dist\J.A.R.V.I.S\J.A.R.V.I.S.exe"
+if (Test-Path $exePath) {
+    $ws = New-Object -ComObject WScript.Shell
+    $lnk = $ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "J.A.R.V.I.S.lnk"))
+    $lnk.TargetPath = $exePath
+    $lnk.WorkingDirectory = Split-Path -Parent $exePath
+    $lnk.IconLocation = $exePath
+    $lnk.Save()
+    Write-Host "Created Desktop shortcut: J.A.R.V.I.S" -ForegroundColor Green
+}
+
+Write-Host "`n=== 3. Android USB (ADB) Install ===" -ForegroundColor Cyan
+$adb = Get-Command adb -ErrorAction SilentlyContinue
+if (-not $adb) {
+    Write-Host "ADB not found on PATH. Install Android Platform Tools to auto-install mobile APKs." -ForegroundColor Yellow
+    exit 0
+}
+
+$devices = (adb devices | Select-String "\tdevice$")
+if (-not $devices) {
+    Write-Host "No authorized USB Android device detected. Enable USB Debugging and re-run." -ForegroundColor Yellow
+    exit 0
+}
+
+$jarvisApk = Join-Path $Root "releases\J.A.R.V.I.S Mobile.apk"
+if (Test-Path $jarvisApk) {
+    Write-Host "Installing J.A.R.V.I.S Mobile.apk..."
+    adb install -r $jarvisApk
+} elseif (Test-Path "ANDROID\NEW FIX\gradlew.bat") {
+    Write-Host "Building and installing J.A.R.V.I.S Mobile from source..."
+    Push-Location "ANDROID\NEW FIX"
+    .\gradlew.bat installDebug
+    Pop-Location
+} else {
+    Write-Host "APK not found at releases\J.A.R.V.I.S Mobile.apk" -ForegroundColor Yellow
+}
+
+# Check Tailscale on Android
+$hasTs = (adb shell pm list packages com.tailscale.ipn 2>$null)
+if (-not ($hasTs -match "com\.tailscale\.ipn")) {
+    $tsApk = Join-Path $Root "releases\tailscale-android.apk"
+    if (Test-Path $tsApk) {
+        Write-Host "Installing bundled Tailscale Android APK..."
+        adb install -r $tsApk
+    } else {
+        Write-Host "Opening Tailscale on Google Play Store..."
+        adb shell am start -a android.intent.action.VIEW -d "market://details?id=com.tailscale.ipn"
+    }
+} else {
+    Write-Host "Tailscale is already installed on phone — launching..." -ForegroundColor Green
+    adb shell monkey -p com.tailscale.ipn 1 | Out-Null
+}
+
+Write-Host "`n=== Setup Complete! Sign into the same Tailscale account on both devices and launch J.A.R.V.I.S ===" -ForegroundColor Green
