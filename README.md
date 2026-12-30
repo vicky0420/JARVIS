@@ -6,6 +6,23 @@ Built and maintained by **Vivek ([`@vicky0420`](https://github.com/vicky0420))**
 
 ---
 
+## Install Everything with AI Agent (PC + Mobile + Tailscale)
+
+Have **Antigravity**, **Cursor**, or **Claude Code**? Plug your Android phone into your PC with **USB Debugging enabled** and paste this prompt:
+
+```text
+Clone https://github.com/vicky0420/JARVIS and run .\setup_all.ps1 in PowerShell to install and configure Tailscale on both my Windows PC and my USB-connected Android phone, build J.A.R.V.I.S.exe with a Desktop shortcut, and install J.A.R.V.I.S Mobile.apk on my phone.
+```
+
+Or run it yourself in PowerShell:
+```powershell
+git clone https://github.com/vicky0420/JARVIS
+cd JARVIS
+powershell -ExecutionPolicy Bypass -File .\setup_all.ps1
+```
+
+---
+
 ## Hi, I'm Vivek
 
 I built **J.A.R.V.I.S** to turn my Windows PC and Android phone into a single, seamless voice-first workspace — fast enough for everyday automation, lightweight enough to run on my own hardware, and accessible anywhere over Tailscale.
