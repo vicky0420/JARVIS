@@ -236,6 +236,13 @@ def discover_plugins(plugins_dir: Path, core_tool_names: set[str],
     for path in files:
         if path.name.startswith("_"):
             continue
+        # Skip MCP plugin scripts (handled by MCPPluginManager via isolated stdio subprocess)
+        try:
+            _src = path.read_text(encoding="utf-8", errors="ignore")
+            if ("FastMCP" in _src or "MCPServer" in _src) and ("@mcp.tool" in _src or ".tool(" in _src):
+                continue
+        except Exception:
+            pass
         try:
             module_name = f"plugins.{path.stem}"
             spec = importlib.util.spec_from_file_location(module_name, path)

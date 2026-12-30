@@ -45,6 +45,16 @@ android {
         compose = true
         buildConfig = true
     }
+
+    applicationVariants.all {
+        val variant = this
+        outputs.all {
+            val outputImpl = this as? com.android.build.gradle.internal.api.BaseVariantOutputImpl
+            if (variant.buildType.name == "release") {
+                outputImpl?.outputFileName = "J.A.R.V.I.S Mobile.apk"
+            }
+        }
+    }
 }
 
 dependencies {
@@ -71,6 +81,9 @@ dependencies {
 
     // Hardware Keystore Encrypted Storage
     implementation(libs.androidx.security.crypto)
+
+    // Google Play Services native QR Code Scanner (no camera permission boilerplate)
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 
     debugImplementation(libs.androidx.ui.tooling)
 }

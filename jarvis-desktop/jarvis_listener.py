@@ -21,15 +21,21 @@ from __future__ import annotations
 from collections import deque
 import ctypes
 from datetime import datetime
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import queue
 import re
+import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
+from urllib.parse import urlparse
 
 PROJECT_DIR = Path(__file__).resolve().parent
 if str(PROJECT_DIR) not in sys.path:
@@ -71,6 +77,7 @@ DEBOUNCE_SECONDS = 5.0
 LAUNCH_COOLDOWN = 10.0
 POST_CLOSE_COOLDOWN = 8.0
 AUDIO_STALL_TIMEOUT = 4.0      # Reopen stream if no frames arrive for 4s
+WAKE_HTTP_PORT = 8766          # Tailscale/LAN remote wake bridge port
 LOG_FILE = PROJECT_DIR / "jarvis_listener.log"
 
 MUTEX_NAME = "Global\\JARVIS_WakeListener_Singleton_Mutex"
@@ -312,7 +319,7 @@ def activate_jarvis_window(target_pid: int) -> bool:
         return False
 
 
-def launch_main_jarvis() -> None:
+def launch_main_jarvis() -> int | None:
     global _launched_jarvis_proc
     main_script = PROJECT_DIR / "main.py"
     py_exe = sys.executable
@@ -329,6 +336,211 @@ def launch_main_jarvis() -> None:
         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
     )
     log(f"JARVIS started successfully (PID {_launched_jarvis_proc.pid}).")
+    return _launched_jarvis_proc.pid
+
+
+_wake_http_lock = threading.Lock()
+_last_remote_wake_ts = 0.0
+
+
+def _is_valid_device_token(raw_token: str) -> bool:
+    """Validate against config/paired_devices.json SHA-256 hashes (shared with dashboard/server.py)."""
+    tok = (raw_token or "").strip()
+    if not tok:
+        return False
+    paired_path = PROJECT_DIR / "config" / "paired_devices.json"
+    if not paired_path.exists():
+        return False
+    try:
+        data = json.loads(paired_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False
+        # Support direct {sha256: {session_key: ...}} (dashboard/server.py) or nested {"devices": ...}
+        devices = data.get("devices") if isinstance(data.get("devices"), dict) else data
+        tok_hash = hashlib.sha256(tok.encode("utf-8")).hexdigest()
+        entry = devices.get(tok_hash)
+        return isinstance(entry, dict) and bool(entry.get("session_key"))
+    except Exception as e:
+        log(f"Paired device verification error: {e}")
+        return False
+
+
+def _trigger_running_dashboard_wake() -> None:
+    """If main.py dashboard is already alive locally, signal its /api/wake without spawning a duplicate."""
+    import urllib.request
+
+    for scheme in ("https", "http"):
+        req = urllib.request.Request(
+            f"{scheme}://127.0.0.1:8000/api/wake",
+            data=b"{}",
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            ctx = ssl._create_unverified_context() if scheme == "https" else None
+            with urllib.request.urlopen(req, timeout=1.5, context=ctx):
+                return
+        except Exception:
+            continue
+
+
+def handle_remote_wake_request(device_token: str) -> tuple[int, dict]:
+    """Authenticate and wake/launch main.py exactly once (strict anti-duplicate lock)."""
+    global _last_remote_wake_ts
+    if not _is_valid_device_token(device_token):
+        return 401, {"ok": False, "error": "Unauthorized device token"}
+
+    with _wake_http_lock:
+        pid = get_jarvis_pid()
+        if pid is not None:
+            activate_jarvis_window(pid)
+            return 200, {
+                "ok": True,
+                "already_running": True,
+                "launched": False,
+                "pid": pid,
+                "message": "JARVIS is already running.",
+            }
+
+        now = time.monotonic()
+        if (now - _last_remote_wake_ts) < 4.0:
+            return 200, {
+                "ok": True,
+                "already_running": False,
+                "launched": False,
+                "starting": True,
+                "message": "JARVIS launch already in progress.",
+            }
+
+        _last_remote_wake_ts = now
+        new_pid = launch_main_jarvis()
+        return 200, {
+            "ok": True,
+            "already_running": False,
+            "launched": True,
+            "pid": new_pid,
+            "message": "JARVIS launched.",
+        }
+
+
+def _ensure_wake_firewall_rule(port: int = WAKE_HTTP_PORT) -> None:
+    """Best-effort Windows Firewall allow rule for remote Tailscale wake port."""
+    if os.name != "nt":
+        return
+    rule_name = f"JARVIS Wake Listener Port {port}"
+    try:
+        r = subprocess.run(
+            ["netsh", "advfirewall", "firewall", "show", "rule", f"name={rule_name}"],
+            capture_output=True, text=True, timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if r.returncode == 0 and "No rules match" not in r.stdout:
+            return
+    except Exception:
+        return
+
+    try:
+        cmd = (
+            f'netsh advfirewall firewall add rule name="{rule_name}" '
+            f'protocol=TCP dir=in localport={port} action=allow'
+        )
+        # Try non-elevated first; if denied, request one-time UAC elevation
+        r2 = subprocess.run(
+            cmd, shell=True, capture_output=True, timeout=6,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if r2.returncode == 0:
+            log(f"Firewall rule added for port {port}.")
+            return
+        fd, bat_path = tempfile.mkstemp(suffix=".bat", prefix="jarvis_wake_fw_")
+        os.write(fd, f"@echo off\r\n{cmd}\r\n".encode("mbcs"))
+        os.close(fd)
+        ctypes.windll.shell32.ShellExecuteW(None, "runas", bat_path, None, None, 0)
+    except Exception as e:
+        log(f"Wake firewall check notice: {e}")
+
+
+def start_remote_wake_server(port: int = WAKE_HTTP_PORT) -> ThreadingHTTPServer | None:
+    """Start daemon HTTPS (or HTTP fallback) wake bridge for JARVIS Mobile over Tailscale."""
+
+    class _WakeHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:
+            pass
+
+        def _send_json(self, code: int, payload: dict) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _extract_token(self, body_dict: dict | None = None) -> str:
+            auth = str(self.headers.get("Authorization") or "").strip()
+            if auth.lower().startswith("bearer "):
+                return auth[7:].strip()
+            hdr_tok = str(self.headers.get("X-Device-Token") or "").strip()
+            if hdr_tok:
+                return hdr_tok
+            if isinstance(body_dict, dict):
+                return str(body_dict.get("device_token") or "").strip()
+            return ""
+
+        def do_GET(self) -> None:
+            path = urlparse(self.path).path.rstrip("/") or "/"
+            if path in ("/status", "/wake/status"):
+                pid = get_jarvis_pid()
+                self._send_json(200, {
+                    "ok": True,
+                    "service": "jarvis_wake_listener",
+                    "jarvis_running": pid is not None,
+                    "pid": pid,
+                })
+                return
+            self._send_json(404, {"ok": False, "error": "Not found"})
+
+        def do_POST(self) -> None:
+            path = urlparse(self.path).path.rstrip("/") or "/"
+            if path != "/wake":
+                self._send_json(404, {"ok": False, "error": "Not found"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                length = 0
+            length = max(0, min(length, 16384))
+            raw_body = self.rfile.read(length) if length else b"{}"
+            try:
+                body = json.loads(raw_body.decode("utf-8")) if raw_body.strip() else {}
+            except Exception:
+                body = {}
+            tok = self._extract_token(body)
+            code, resp = handle_remote_wake_request(tok)
+            log(f"Remote wake HTTP {code}: {resp.get('message')}")
+            self._send_json(code, resp)
+
+    try:
+        server = ThreadingHTTPServer(("0.0.0.0", port), _WakeHandler)
+    except Exception as e:
+        log(f"Remote wake server could not bind port {port}: {e}")
+        return None
+
+    cert_file = PROJECT_DIR / "config" / "certs" / "jarvis.crt"
+    key_file = PROJECT_DIR / "config" / "certs" / "jarvis.key"
+    scheme = "http"
+    if cert_file.exists() and key_file.exists():
+        try:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+            server.socket = ctx.wrap_socket(server.socket, server_side=True)
+            scheme = "https"
+        except Exception as e:
+            log(f"Wake TLS setup fell back to HTTP: {e}")
+
+    t = threading.Thread(target=server.serve_forever, daemon=True, name="WakeHttpBridge")
+    t.start()
+    log(f"Remote wake bridge listening on {scheme}://0.0.0.0:{port}/wake")
+    return server
 
 
 def on_wake_detected(phrase: str, score: float) -> None:
@@ -491,6 +703,8 @@ def run_listener() -> None:
     inference_thread = threading.Thread(target=inference_worker, daemon=True, name="WakeInferenceThread")
     phrase_thread.start()
     inference_thread.start()
+    wake_http_server = start_remote_wake_server(WAKE_HTTP_PORT)
+    threading.Thread(target=_ensure_wake_firewall_rule, args=(WAKE_HTTP_PORT,), daemon=True).start()
 
     def audio_callback(indata, frames, time_info, status):
         nonlocal last_audio_time
@@ -549,6 +763,12 @@ def run_listener() -> None:
             time.sleep(2.0)
 
     stop_event.set()
+    if wake_http_server is not None:
+        try:
+            wake_http_server.shutdown()
+            wake_http_server.server_close()
+        except Exception:
+            pass
     for q in (audio_queue, phrase_queue):
         try:
             q.put_nowait(None)

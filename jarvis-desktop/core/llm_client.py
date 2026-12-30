@@ -30,10 +30,10 @@ import requests
 # Avoids splitting on decimals (3.5) because those have no space after the dot.
 _SENT_END = re.compile(r'(?<=[.!?])\s+|(?<=\n)\s*\n')
 
+from core.paths import app_dir as _jarvis_app_dir
+
 def get_base_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent.parent
+    return _jarvis_app_dir()
 
 
 BASE_DIR    = get_base_dir()

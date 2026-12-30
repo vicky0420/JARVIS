@@ -828,6 +828,13 @@ def computer_settings(
             run=lambda f=func, a=action: (f(), f"{a} done.")[1],
         )
 
+    if action in ("minimize", "maximize", "restore", "snap_left", "snap_right", "close_window", "close_app") and _OS == "Windows":
+        win_target = str(value or params.get("target") or params.get("app") or "").strip()
+        if win_target:
+            from actions.window_control import window_control
+            wc_action = "close" if action in ("close_window", "close_app") else action
+            return window_control({"action": wc_action, "target": win_target}, player=player)
+
     if action == "volume_set":
         try:
             target = int(value if value is not None else 50)
@@ -911,7 +918,7 @@ def computer_settings(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "computer_settings",
-    "description": "Controls the computer: volume, brightness, window management, keyboard shortcuts, typing text on screen, closing apps, fullscreen, dark mode, WiFi, restart, shutdown, scrolling, tab management, zoom, screenshots, lock screen, refresh/reload page. Use for ANY single computer control command. restart, shutdown and toggle_wifi put a confirmation on the user's screen and do NOT happen until they press it — never claim they are done. Volume, brightness and dark mode can be reversed with the `undo` tool.",
+    "description": "Controls the computer: volume, brightness, active window management, keyboard shortcuts, typing text on screen, closing apps, fullscreen, dark mode, WiFi, restart, shutdown, scrolling, tab management, zoom, screenshots, lock screen, refresh/reload page. For targeting a specific window or app by name (e.g. 'minimize Chrome', 'split screen Chrome and VS Code'), prefer `window_control`. restart, shutdown and toggle_wifi put a confirmation on the user's screen and do NOT happen until they press it — never claim they are done. Volume, brightness and dark mode can be reversed with the `undo` tool.",
     "parameters": {
         "type": "OBJECT",
         "properties": {

@@ -1,8 +1,11 @@
 package com.jarvis.mobile.network
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.speech.tts.TextToSpeech
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,6 +39,9 @@ class PhoneVoiceSpeaker(
     private var audioTrack: AudioTrack? = null
     @Volatile private var lastPlayedAtMs: Long = 0L
     @Volatile private var closed = false
+    @Volatile private var fallbackTts: TextToSpeech? = null
+    @Volatile private var fallbackTtsReady = false
+    @Volatile private var pendingFallbackText: String? = null
 
     init {
         startPlaybackWorker()
@@ -129,12 +135,53 @@ class PhoneVoiceSpeaker(
         }
     }
 
+    fun speakFallbackText(context: Context, text: String) {
+        if (closed || !_isEnabled.value) return
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val existing = fallbackTts
+        if (existing != null && fallbackTtsReady) {
+            try {
+                existing.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "jarvis_lens_${System.currentTimeMillis()}")
+            } catch (_: Exception) {
+            }
+            return
+        }
+        pendingFallbackText = clean
+        if (existing == null) {
+            try {
+                lateinit var ttsRef: TextToSpeech
+                ttsRef = TextToSpeech(context.applicationContext) { status ->
+                    if (status == TextToSpeech.SUCCESS && !closed) {
+                        try { ttsRef.language = Locale.US } catch (_: Exception) {}
+                        fallbackTtsReady = true
+                        val queued = pendingFallbackText
+                        pendingFallbackText = null
+                        if (!queued.isNullOrBlank() && _isEnabled.value) {
+                            try {
+                                ttsRef.speak(queued, TextToSpeech.QUEUE_FLUSH, null, "jarvis_lens_init")
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+                fallbackTts = ttsRef
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun stop() {
         while (audioQueue.tryReceive().isSuccess) {
             // drain queued audio immediately
         }
         _isSpeaking.value = false
         lastPlayedAtMs = 0L
+        pendingFallbackText = null
+        try {
+            fallbackTts?.stop()
+        } catch (_: Exception) {
+        }
         try {
             audioTrack?.let { track ->
                 if (track.state == AudioTrack.STATE_INITIALIZED) {
@@ -151,6 +198,12 @@ class PhoneVoiceSpeaker(
         closed = true
         stop()
         audioQueue.close()
+        try {
+            fallbackTts?.shutdown()
+        } catch (_: Exception) {
+        }
+        fallbackTts = null
+        fallbackTtsReady = false
         try {
             audioTrack?.release()
         } catch (_: Exception) {

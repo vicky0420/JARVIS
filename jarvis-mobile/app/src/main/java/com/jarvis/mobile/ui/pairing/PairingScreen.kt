@@ -5,15 +5,20 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.jarvis.mobile.auth.PairingManager
 import com.jarvis.mobile.auth.PairingState
 import com.jarvis.mobile.auth.SecureStorage
@@ -28,7 +33,35 @@ fun PairingScreen(
 ) {
     val pairingState by pairingManager.pairingState.collectAsState()
     var pairingCodeInput by remember { mutableStateOf(secureStorage.pairingCode ?: "") }
+    var qrError by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    fun launchQrScanner() {
+        qrError = null
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .enableAutoZoom()
+            .build()
+        val scanner = GmsBarcodeScanning.getClient(context, options)
+        scanner.startScan()
+            .addOnSuccessListener { barcode ->
+                val raw = barcode.rawValue ?: ""
+                val extractedKey = pairingManager.applyQrPairingPayload(raw)
+                if (!extractedKey.isNullOrBlank()) {
+                    pairingCodeInput = extractedKey
+                    scope.launch {
+                        val result = pairingManager.pairWithServer(extractedKey)
+                        if (result.isSuccess) onNavigateBack()
+                    }
+                } else {
+                    qrError = "QR code did not contain a valid J.A.R.V.I.S pairing key."
+                }
+            }
+            .addOnFailureListener { e ->
+                qrError = e.localizedMessage ?: "QR scanner unavailable on this device."
+            }
+    }
 
     StarkHudBackground {
         Column(
@@ -206,6 +239,39 @@ fun PairingScreen(
                     }
 
                     PairingState.Unpaired -> {}
+                }
+
+                OutlinedButton(
+                    onClick = { launchQrScanner() },
+                    enabled = pairingState !is PairingState.InProgress,
+                    shape = rememberChamferedShape(8.dp),
+                    border = BorderStroke(1.dp, StarkCyan.copy(alpha = 0.85f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StarkCyan),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(
+                        Icons.Default.QrCodeScanner,
+                        contentDescription = null,
+                        tint = StarkCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        "SCAN PAIRING QR CODE",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp
+                        )
+                    )
+                }
+
+                qrError?.let { msg ->
+                    Text(
+                        text = msg,
+                        color = StarkRed,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
 
                 Button(

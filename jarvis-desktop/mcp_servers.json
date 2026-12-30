@@ -1,0 +1,53 @@
+{
+  "servers": {
+    "filesystem": {
+      "enabled": true,
+      "transport": "stdio",
+      "command": "cmd",
+      "args": [
+        "/c",
+        "npx",
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "C:/Users/vivek/Downloads",
+        "C:/Users/vivek/Downloads/JARVIS"
+      ],
+      "env": {}
+    },
+    "playwright": {
+      "enabled": true,
+      "transport": "stdio",
+      "command": "cmd",
+      "args": [
+        "/c",
+        "npx",
+        "-y",
+        "@playwright/mcp@latest"
+      ],
+      "env": {}
+    },
+    "windows-os": {
+      "enabled": true,
+      "transport": "stdio",
+      "command": "cmd",
+      "args": [
+        "/c",
+        "uvx",
+        "windows-mcp",
+        "serve"
+      ],
+      "env": {}
+    },
+    "blender": {
+      "enabled": true,
+      "transport": "stdio",
+      "command": "cmd",
+      "args": [
+        "/c",
+        "uvx",
+        "blender-mcp"
+      ],
+      "env": {}
+    }
+  }
+}

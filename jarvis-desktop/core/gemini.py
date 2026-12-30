@@ -71,10 +71,8 @@ import time
 import threading
 from pathlib import Path
 
-if getattr(sys, "frozen", False):
-    _BASE = Path(sys.executable).parent
-else:
-    _BASE = Path(__file__).resolve().parent.parent
+from core.paths import app_dir as _jarvis_app_dir
+_BASE = _jarvis_app_dir()
 
 _KEY_FILE = _BASE / "config" / "api_keys.json"
 
@@ -368,19 +366,11 @@ def _to_live_parts(contents) -> list:
     return parts
 
 
-async def _live_turn(parts: list, system: str, key: str, timeout_s: float) -> str:
+async def _live_turn(parts: list, system: str, key: str, timeout_s: float) -> tuple[str, int, int]:
     from google import genai
     from google.genai import types as gtypes
 
     cl = genai.Client(api_key=key, http_options={"api_version": "v1beta"})
-    # Silence the persona, or it answers instead of complying.
-    #
-    # These are conversational models and they behave like it: asked "Reply with
-    # one word: ok" a Live turn came back with "Understood." — it treated the
-    # instruction as something to acknowledge rather than something to do. The
-    # REST models do not, because nobody ever taught them to be in a
-    # conversation. Every call through this module wants a value, not a reply,
-    # so the session is told what it is before it is told what to do.
     kwargs = {
         "response_modalities": ["AUDIO"],
         "output_audio_transcription": {},
@@ -390,26 +380,34 @@ async def _live_turn(parts: list, system: str, key: str, timeout_s: float) -> st
     cm = cl.aio.live.connect(model=_live_model(),
                              config=gtypes.LiveConnectConfig(**kwargs))
     session = await asyncio.wait_for(cm.__aenter__(), 30)
+    prompt_toks = 0
+    cand_toks = 0
     try:
         await session.send_client_content(
             turns={"role": "user", "parts": parts}, turn_complete=True)
         chunks: list[str] = []
 
         async def drain():
+            nonlocal prompt_toks, cand_toks
             async for resp in session.receive():
+                um = getattr(resp, "usage_metadata", None)
+                if um is not None:
+                    pt = getattr(um, "prompt_token_count", None)
+                    ct = getattr(um, "response_token_count", None) or getattr(um, "candidates_token_count", None)
+                    if pt is not None:
+                        prompt_toks = max(prompt_toks, int(pt))
+                    if ct is not None:
+                        cand_toks = max(cand_toks, int(ct))
                 sc = getattr(resp, "server_content", None)
                 if sc and sc.output_transcription and sc.output_transcription.text:
                     chunks.append(sc.output_transcription.text)
 
         await asyncio.wait_for(drain(), timeout=timeout_s)
-        # The transcription can trail the audio turn by a beat; a short second
-        # drain stops a reply being cut mid-token. chat_takeover learned this
-        # the same way and for the same reason.
         try:
             await asyncio.wait_for(drain(), timeout=1.5)
         except asyncio.TimeoutError:
             pass
-        return "".join(chunks).strip()
+        return "".join(chunks).strip(), prompt_toks, cand_toks
     finally:
         try:
             await cm.__aexit__(None, None, None)
@@ -447,7 +445,7 @@ def _live_call(contents, config, timeout_ms: int, key: str):
 
     def runner():
         try:
-            box["text"] = asyncio.run(
+            box["result"] = asyncio.run(
                 _live_turn(parts, str(system), key, max(10.0, timeout_ms / 1000.0)))
         except BaseException as e:                     # noqa: BLE001
             box["error"] = e
@@ -460,7 +458,16 @@ def _live_call(contents, config, timeout_ms: int, key: str):
         _LIVE_SLOTS.release()
     if "error" in box:
         raise box["error"]
-    text = box.get("text")
+    res = box.get("result")
+    if not res:
+        return None
+    text, pt, ct = res
+    if text:
+        try:
+            from quota_guard import quota_guard
+            quota_guard.record_call(_live_model(), prompt_token_count=pt, candidates_token_count=ct)
+        except Exception:
+            pass
     return _Reply(text) if text else None
 
 
@@ -488,6 +495,11 @@ def call(contents, tier: str = FAST, config=None,
         print("[Gemini] no Gemini API key is configured")
         return None
 
+    try:
+        from quota_guard import quota_guard
+    except Exception:
+        quota_guard = None
+
     cl = None
     tried = [m for m in ladder if not _cooling(m)] or list(ladder)
     for model in tried:
@@ -502,7 +514,17 @@ def call(contents, tier: str = FAST, config=None,
             kwargs = {"model": model, "contents": contents}
             if config is not None:
                 kwargs["config"] = config
-            return cl.models.generate_content(**kwargs)
+            resp = cl.models.generate_content(**kwargs)
+            if quota_guard is not None and resp is not None:
+                um = getattr(resp, "usage_metadata", None)
+                pt = int(getattr(um, "prompt_token_count", 0) or 0)
+                ct = int(
+                    getattr(um, "candidates_token_count", 0)
+                    or getattr(um, "response_token_count", 0)
+                    or 0
+                )
+                quota_guard.record_call(model, prompt_token_count=pt, candidates_token_count=ct)
+            return resp
         except Exception as e:
             msg = str(e)
             if is_quota_error(msg):

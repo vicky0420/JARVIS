@@ -27,13 +27,13 @@ else:
 os.environ.setdefault("QT_LOGGING_RULES", "qt.multimedia.*=false")
 
 from PyQt6.QtCore import (
-    QEasingCurve, QLineF, QMimeData, QObject, QParallelAnimationGroup, QPointF,
+    QEasingCurve, QEvent, QLineF, QMimeData, QObject, QParallelAnimationGroup, QPointF,
     QPoint, QPropertyAnimation, QRect, QRectF, QSize, QSizeF, Qt, QTimer,
     QUrl, pyqtSignal,
 )
 from PyQt6.QtGui import (
     QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont,
-    QFontDatabase, QKeySequence, QLinearGradient, QPainter, QPainterPath,
+    QFontDatabase, QIcon, QKeySequence, QLinearGradient, QPainter, QPainterPath,
     QPen, QPixmap, QRadialGradient, QShortcut,
 )
 # Video playback for the HUD. Part of PyQt6, so it costs no new dependency —
@@ -62,10 +62,10 @@ except Exception:      # pragma: no cover — HUD must never die over cosmetics
     HoloAvatar = None
 
 
+from core.paths import app_dir, user_config_path
+
 def _base_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent
+    return app_dir()
 
 BASE_DIR   = _base_dir()
 CONFIG_DIR = BASE_DIR / "config"
@@ -73,9 +73,10 @@ API_FILE   = CONFIG_DIR / "api_keys.json"
 
 
 def _read_full_config() -> dict:
-    """Read api_keys.json config dict. Returns {} on any error."""
+    """Read the active user's api_keys.json config dict. Returns {} on any error."""
     try:
-        return json.loads(API_FILE.read_text(encoding="utf-8"))
+        p = user_config_path()
+        return json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return {}
 
@@ -85,9 +86,9 @@ def _read_full_config() -> dict:
 APP_VERSION  = "MARK LV"
 APP_PROTOCOL = APP_VERSION.split()[-1]
 
-_DEFAULT_W, _DEFAULT_H = 980, 700
-_MIN_W,     _MIN_H     = 820, 580
-_LEFT_W  = 148
+_DEFAULT_W, _DEFAULT_H = 1020, 720
+_MIN_W,     _MIN_H     = 840, 580
+_LEFT_W  = 196
 _RIGHT_W = 340
 
 _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
@@ -1001,6 +1002,73 @@ class MetricBar(QWidget):
 
         p.end()
 
+
+class _QuotaBar(QWidget):
+    """Compact horizontal bar for the API QUOTA left-sidebar card."""
+
+    def __init__(self, label: str, marker_pct: float | None = None, height_px: int = 23, parent=None):
+        super().__init__(parent)
+        self._label = label
+        self._marker_pct = marker_pct
+        self._value = 0.0
+        self._text = "0 / --"
+        self._bar_color_override: str | None = None
+        self.setFixedHeight(height_px)
+        self.setMinimumWidth(100)
+
+    def set_quota(self, pct: float, value_text: str, color_hex: str | None = None) -> None:
+        v = max(0.0, min(100.0, float(pct)))
+        if v == self._value and value_text == self._text and color_hex == self._bar_color_override:
+            return
+        self._value = v
+        self._text = value_text
+        self._bar_color_override = color_hex
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        W, H = self.width(), self.height()
+
+        p.setFont(QFont("Courier New", 6, QFont.Weight.Bold))
+        p.setPen(QPen(qcol(C.TEXT_DIM), 1))
+        p.drawText(QRectF(0, 0, W * 0.56, 12), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._label)
+
+        if self._bar_color_override:
+            bar_col = QColor(self._bar_color_override)
+        elif self._value >= 90.0:
+            bar_col = qcol(C.RED)
+        elif self._value >= 75.0:
+            bar_col = qcol(C.ACC2)
+        else:
+            bar_col = qcol(C.PRI)
+
+        p.setFont(QFont("Courier New", 6, QFont.Weight.Bold))
+        p.setPen(QPen(bar_col, 1))
+        p.drawText(QRectF(0, 0, W, 12), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._text)
+
+        bar_h = 4
+        bar_y = H - bar_h - 2
+        bar_w = W
+        fill_w = int(bar_w * self._value / 100.0)
+
+        p.setBrush(QBrush(qcol(C.BAR_BG)))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(QRectF(0, bar_y, bar_w, bar_h), 2, 2)
+
+        if fill_w > 0:
+            p.setBrush(QBrush(bar_col))
+            p.drawRoundedRect(QRectF(0, bar_y, fill_w, bar_h), 2, 2)
+
+        if self._marker_pct is not None and bar_w > 10:
+            mx = int(round(bar_w * (self._marker_pct / 100.0)))
+            p.setPen(QPen(QColor(255, 255, 255, 130), 1))
+            p.drawLine(mx, bar_y - 1, mx, bar_y + bar_h + 1)
+
+        p.end()
+
 class LogWidget(QTextEdit):
     _sig = pyqtSignal(str)
 
@@ -1762,6 +1830,28 @@ class CustomizeOverlay(QWidget):
         """)
         cancel_btn.clicked.connect(self._cancel)
         btn_row.addWidget(cancel_btn)
+
+        signout_btn = QPushButton("SIGN OUT")
+        signout_btn.setFixedHeight(34)
+        signout_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        signout_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        signout_btn.setStyleSheet("""
+            QPushButton {
+                background: transparent; color: #f87171;
+                border: 1px solid #7f1d1d; border-radius: 3px;
+            }
+            QPushButton:hover { background: rgba(248, 113, 113, 0.14); border-color: #f87171; }
+        """)
+        def _do_signout():
+            try:
+                from core.auth_manager import auth_manager
+                auth_manager.sign_out()
+                signout_btn.setText("SIGNED OUT")
+                signout_btn.setEnabled(False)
+            except Exception:
+                pass
+        signout_btn.clicked.connect(_do_signout)
+        btn_row.addWidget(signout_btn)
         lay.addLayout(btn_row)
 
     # ── voice selection ──────────────────────────────────────────────────────
@@ -2847,6 +2937,17 @@ class RemoteKeyOverlay(QWidget):
             self._qr_label.setText("—")
             return
         try:
+            import urllib.parse as _up
+            from core.auth_manager import auth_manager
+            prof = auth_manager.get_profile_for_qr()
+            if prof.get("user_id") or prof.get("display_name"):
+                sep = "&" if "?" in url else "?"
+                q = _up.urlencode({k: v for k, v in prof.items() if v})
+                if q:
+                    url = f"{url}{sep}{q}"
+        except Exception:
+            pass
+        try:
             import qrcode as _qrmod
             from io import BytesIO
             qr = _qrmod.QRCode(
@@ -2952,12 +3053,16 @@ class MainWindow(QMainWindow):
     _video_close_sig = pyqtSignal()
     _video_mute_sig  = pyqtSignal(bool)
     _clipboard_sig  = pyqtSignal(str)        # clipboard text changed (thread-safe)
+    _remote_clip_sig = pyqtSignal(str, str)  # (text, hash) received from Mobile
     _confirm_sig    = pyqtSignal(str, str)   # (title, detail) — irreversible-action gate
     _confirm_hide_sig = pyqtSignal()
     _wake_dl_sig    = pyqtSignal(bool, str)  # wake-word install finished (ok, message)
     _quiz_sig       = pyqtSignal(str, object, object)  # (topic, questions, grader)
     _quiz_hide_sig  = pyqtSignal()
     _review_sig     = pyqtSignal(str, str, object, object)  # document review payload
+    _live_screen_sig = pyqtSignal(bool)      # True=Live Screen ON, False=OFF
+    _mute_sig        = pyqtSignal(bool)      # Thread-safe global Mute sync from Mobile/backend
+    _quota_sig      = pyqtSignal(dict)       # Gemini API QuotaGuard snapshot
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -2969,13 +3074,22 @@ class MainWindow(QMainWindow):
         _cfg = _read_full_config()
         self._assistant_name: str = (_cfg.get("assistant_name") or "JARVIS").strip()
         _display = self._assistant_name.upper()
+        self._last_clip_hash: str = ""
+        self._clip_sync_enabled: bool = True
+        self.on_clipboard_changed = None
+        self.mcp_get_status = None
+        self.on_mcp_reload = None
 
         # Apply the saved UI colour BEFORE panels/stylesheets are built
         _ui_color = (_cfg.get("ui_color") or "").strip()
         if _ui_color and _ui_color.lower() != DEFAULT_UI_COLOR:
             apply_ui_accent(_ui_color)
 
-        self.setWindowTitle(f"{_display} — {APP_VERSION}")
+        from core.paths import resource_path as _rp
+        self.setWindowTitle("J.A.R.V.I.S")
+        _ico_p = _rp("assets", "jarvis.ico")
+        if _ico_p.exists():
+            self.setWindowIcon(QIcon(str(_ico_p)))
         self.setMinimumSize(_MIN_W, _MIN_H)
         self.resize(_DEFAULT_W, _DEFAULT_H)
 
@@ -2998,6 +3112,8 @@ class MainWindow(QMainWindow):
         self.on_push_to_talk   = None   # callable: (enable: bool) -> str scope
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
+        self.on_live_screen_toggle = None  # callable: (enable: bool) -> str
+        self._live_screen_active   = False
         self._muted            = False
         self._current_file: str | None = None
         self._remote_overlay: RemoteKeyOverlay | None = None
@@ -3239,11 +3355,53 @@ class MainWindow(QMainWindow):
         self._video_close_sig.connect(self._on_video_close)
         self._video_mute_sig.connect(self._on_video_mute)
         self._clipboard_sig.connect(self._show_clipboard_panel)
+        self._remote_clip_sig.connect(self._apply_remote_clipboard)
         self._wake_dl_sig.connect(self._on_wake_install_done)
         self._quiz_sig.connect(self._show_quiz)
         self._quiz_hide_sig.connect(self._hide_quiz)
         self._review_sig.connect(self._show_review)
+        self._live_screen_sig.connect(self._apply_live_screen)
+        self._mute_sig.connect(self._set_muted)
+        self._quota_sig.connect(self._apply_quota_status)
+        self.on_mute_changed = None
         self._cam_stop = threading.Event()
+
+        # ── PC Dynamic Island floating overlay ────────────────────────────────
+        try:
+            from memory.config_manager import get_dynamic_island_enabled as _get_di
+            self._island_enabled: bool = bool(_get_di())
+        except Exception:
+            self._island_enabled = False
+        self._island_animating: bool = False
+        self._saved_normal_geo: QRect | None = None
+        self._island_anim_group: QParallelAnimationGroup | None = None
+
+        from dynamic_island import DynamicIsland, IslandBridge, MorphGhost
+        self._island_bridge = IslandBridge(self)
+        self._island = DynamicIsland(self._island_bridge)
+        self._morph_ghost = MorphGhost()
+        self._saved_dashboard_pixmap = None
+        self._island.command_submitted.connect(self._on_island_command)
+        self._island.interrupt_requested.connect(self._do_interrupt)
+        self._island.restore_dashboard_requested.connect(self._restore_from_island)
+        self._island.file_dropped.connect(self._on_file_selected)
+        self._island.live_screen_toggled.connect(self._toggle_live_screen)
+        self._island.mute_toggled.connect(self._toggle_mute)
+        self._island.clipboard_suggestion_clicked.connect(self._on_island_clip_suggest)
+        self._island.media_control_clicked.connect(self._on_island_media_control)
+        self._island.quit_requested.connect(self._quit_jarvis_from_island)
+        try:
+            from screen_bridge import MobileScreenViewer, screen_bridge
+            self._mobile_viewer = MobileScreenViewer(on_input=screen_bridge.send_mobile_input)
+            self._mobile_viewer.set_island_rect_provider(self._island.current_target_rect)
+            screen_bridge.bind_viewer(self._mobile_viewer)
+        except Exception:
+            self._mobile_viewer = None
+        self._media_poll_stop = threading.Event()
+        self._start_media_poll()
+        self._update_island_toggle_btn()
+        # Exclusive visibility: keep Dynamic Island hidden while main dashboard is open.
+        self._island.hide()
 
         # Camera preview overlay (child of central widget, positioned in resizeEvent)
         self._cam_preview = _CameraPreview(self.centralWidget())
@@ -3255,13 +3413,13 @@ class MainWindow(QMainWindow):
 
         self._overlay: SetupOverlay | None = None
         self._ready = self._check_config()
-        if not self._ready:
-            self._show_setup()
 
         sc_mute = QShortcut(QKeySequence("F4"), self)
         sc_mute.activated.connect(self._toggle_mute)
         sc_full = QShortcut(QKeySequence("F11"), self)
         sc_full.activated.connect(self._toggle_fullscreen)
+        sc_screen = QShortcut(QKeySequence("F8"), self)
+        sc_screen.activated.connect(self._toggle_live_screen)
         sc_intr = QShortcut(QKeySequence("Escape"), self)
         sc_intr.activated.connect(self._do_interrupt)
 
@@ -3981,6 +4139,72 @@ class MainWindow(QMainWindow):
         self._ctrl_btn.clicked.connect(self._toggle_controls)
         lay.addSpacing(4)
         lay.addWidget(self._ctrl_btn)
+
+        self._live_screen_hdr_btn = QPushButton("👁 SCREEN: OFF")
+        self._live_screen_hdr_btn.setFixedHeight(26)
+        self._live_screen_hdr_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._live_screen_hdr_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._live_screen_hdr_btn.setToolTip("Toggle continuous Live PC Screen Viewing [F8]")
+        self._live_screen_hdr_btn.clicked.connect(self._toggle_live_screen)
+        lay.addSpacing(6)
+        lay.addWidget(self._live_screen_hdr_btn)
+
+        self._mute_hdr_btn = QPushButton("🎙 MIC ON")
+        self._mute_hdr_btn.setFixedHeight(26)
+        self._mute_hdr_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._mute_hdr_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._mute_hdr_btn.setToolTip("Global JARVIS Mute — suspends wake-word, voice & Island expansion [F4]")
+        self._mute_hdr_btn.clicked.connect(self._toggle_mute)
+        lay.addSpacing(6)
+        lay.addWidget(self._mute_hdr_btn)
+        self._style_mute_hdr_btn()
+
+        self._clip_sync_btn = QPushButton("⇄ CLIP")
+        self._clip_sync_btn.setFixedHeight(26)
+        self._clip_sync_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._clip_sync_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._clip_sync_btn.setToolTip("Toggle bidirectional PC ↔ Mobile Smart Clipboard sync")
+        self._clip_sync_btn.clicked.connect(self._toggle_clip_sync)
+        lay.addSpacing(6)
+        lay.addWidget(self._clip_sync_btn)
+        self._style_clip_sync_btn()
+
+        self._mem_hdr_btn = QPushButton("🧠 MEM")
+        self._mem_hdr_btn.setFixedHeight(26)
+        self._mem_hdr_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._mem_hdr_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._mem_hdr_btn.setToolTip("View / clear persistent SQLite Memory (jarvis_memory.db)")
+        self._mem_hdr_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {C.PRI_DIM}; "
+            f"border: 1px solid {C.BORDER}; border-radius: 4px; padding: 0 7px; }}"
+            f"QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI}; }}"
+        )
+        self._mem_hdr_btn.clicked.connect(self._open_memory_viewer)
+        lay.addSpacing(6)
+        lay.addWidget(self._mem_hdr_btn)
+
+        self._skills_hdr_btn = QPushButton("🧩 SKILLS")
+        self._skills_hdr_btn.setFixedHeight(26)
+        self._skills_hdr_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._skills_hdr_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._skills_hdr_btn.setToolTip("View & reload Custom MCP Plugins & Skills")
+        self._skills_hdr_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {C.PRI_DIM}; "
+            f"border: 1px solid {C.BORDER}; border-radius: 4px; padding: 0 7px; }}"
+            f"QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI}; }}"
+        )
+        self._skills_hdr_btn.clicked.connect(self._open_skills_viewer)
+        lay.addSpacing(6)
+        lay.addWidget(self._skills_hdr_btn)
+
+        self._island_toggle_btn = QPushButton("○ Dynamic Island Mode")
+        self._island_toggle_btn.setFixedHeight(26)
+        self._island_toggle_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._island_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._island_toggle_btn.setToolTip("Toggle floating PC Dynamic Island & Minimize-to-Island animation")
+        self._island_toggle_btn.clicked.connect(self._toggle_dynamic_island)
+        lay.addSpacing(6)
+        lay.addWidget(self._island_toggle_btn)
         lay.addStretch()
 
         mid = QVBoxLayout(); mid.setSpacing(1)
@@ -4013,6 +4237,101 @@ class MainWindow(QMainWindow):
         self._date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
         right_col.addWidget(self._date_lbl)
         lay.addLayout(right_col)
+
+        # Profile badge / sign-out menu button
+        try:
+            from core.auth_manager import auth_manager as _am
+            _u = _am.get_current_user() or {}
+        except Exception:
+            _u = {}
+        _uname = (_u.get("display_name") or _u.get("email") or "ACCOUNT").strip()
+        _short = _uname.split("@")[0][:12]
+        self._profile_btn = QPushButton(f"👤 {_short}")
+        self._profile_btn.setFixedHeight(28)
+        self._profile_btn.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        self._profile_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._profile_btn.setToolTip(_u.get("email") or "Signed-in account")
+        self._profile_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: rgba(0, 229, 255, 0.08);
+                color: {C.PRI};
+                border: 1px solid {C.BORDER_B};
+                border-radius: 14px;
+                padding: 0 10px;
+            }}
+            QPushButton:hover {{
+                background: rgba(0, 229, 255, 0.18);
+                border-color: {C.PRI};
+            }}
+        """)
+        def _open_profile_menu():
+            from PyQt6.QtWidgets import QMenu
+            menu = QMenu(self)
+            menu.setStyleSheet("""
+                QMenu {
+                    background: #0b1424; color: #e2e8f0;
+                    border: 1px solid #00b8d4; padding: 6px;
+                    font-family: 'Segoe UI', Consolas, sans-serif; font-size: 11px;
+                }
+                QMenu::item { padding: 6px 14px; border-radius: 4px; }
+                QMenu::item:selected { background: #0f2540; color: #00e5ff; }
+            """)
+            info_txt = _u.get("display_name") or "J.A.R.V.I.S User"
+            a_info = menu.addAction(f"{info_txt}")
+            a_info.setEnabled(False)
+            if _u.get("email"):
+                a_mail = menu.addAction(_u["email"])
+                a_mail.setEnabled(False)
+            menu.addSeparator()
+            a_out = menu.addAction("Sign Out")
+            chosen = menu.exec(self._profile_btn.mapToGlobal(self._profile_btn.rect().bottomLeft()))
+            if chosen == a_out:
+                try:
+                    from core.auth_manager import auth_manager as _am2
+                    _am2.sign_out()
+                except Exception:
+                    pass
+                # Stop active assistant loop cleanly if hooked
+                if callable(getattr(self, "on_logout", None)):
+                    try:
+                        self.on_logout()
+                    except Exception:
+                        pass
+                # Hide main HUD and immediately return to LoginWindow
+                self.hide()
+                try:
+                    from ui_login import LoginWindow
+                    from core.auth_manager import auth_manager as _am3
+                    login = LoginWindow(_am3)
+                    if login.exec():
+                        _nu = _am3.get_current_user() or {}
+                        _nn = (_nu.get("display_name") or _nu.get("email") or "ACCOUNT").strip().split("@")[0][:12]
+                        self._profile_btn.setText(f"👤 {_nn}")
+                        self._profile_btn.setToolTip(_nu.get("email") or "Signed-in account")
+                        # Re-run 2-Step Setup Wizard if API key or onboarding is missing
+                        from ui_setup_wizard import SetupWizard, needs_setup_wizard
+                        if needs_setup_wizard():
+                            wiz = SetupWizard(
+                                remote_key_provider=self.on_remote_clicked,
+                                mobile_status_provider=self._mobile_status_provider,
+                            )
+                            wiz.exec()
+                        self._ready = self._check_config()
+                        if self._overlay:
+                            self._overlay.hide()
+                            self._overlay.deleteLater()
+                            self._overlay = None
+                        self._apply_state("MUTED" if getattr(self, "_muted", False) else "LISTENING")
+                        self.show()
+                        self.raise_()
+                        self.activateWindow()
+                    else:
+                        QApplication.instance().quit()
+                except Exception:
+                    QApplication.instance().quit()
+        self._profile_btn.clicked.connect(_open_profile_menu)
+        lay.addSpacing(10)
+        lay.addWidget(self._profile_btn)
         return w
 
     def _tick_clock(self):
@@ -4024,15 +4343,14 @@ class MainWindow(QMainWindow):
         w.setFixedWidth(_LEFT_W)
         w.setStyleSheet(f"background: {C.DARK}; border-right: 1px solid {C.BORDER};")
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(8, 10, 8, 10)
-        lay.setSpacing(6)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(4)
 
         hdr = QLabel("◈ SYS MONITOR")
         hdr.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent; "
-                          f"border-bottom: 1px solid {C.BORDER}; padding-bottom: 4px;")
+                          f"border-bottom: 1px solid {C.BORDER}; padding-bottom: 3px;")
         lay.addWidget(hdr)
-        lay.addSpacing(2)
 
         self._bar_cpu = MetricBar("CPU", C.PRI)
         self._bar_mem = MetricBar("MEM", C.ACC2)
@@ -4042,36 +4360,34 @@ class MainWindow(QMainWindow):
 
         for bar in [self._bar_cpu, self._bar_mem, self._bar_net,
                     self._bar_gpu, self._bar_tmp]:
+            bar.setFixedHeight(32)
             lay.addWidget(bar)
-
-        lay.addSpacing(4)
 
         info_panel = QWidget()
         info_panel.setStyleSheet(
             f"background: {C.PANEL2}; border: 1px solid {C.BORDER}; border-radius: 4px;"
         )
         ip_lay = QVBoxLayout(info_panel)
-        ip_lay.setContentsMargins(6, 5, 6, 5)
-        ip_lay.setSpacing(3)
+        ip_lay.setContentsMargins(6, 4, 6, 4)
+        ip_lay.setSpacing(2)
 
         self._uptime_lbl = QLabel("UP  --:--")
-        self._uptime_lbl.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        self._uptime_lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
         self._uptime_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent; border: none;")
         ip_lay.addWidget(self._uptime_lbl)
 
         self._proc_lbl = QLabel("PROC  --")
-        self._proc_lbl.setFont(QFont("Courier New", 8))
+        self._proc_lbl.setFont(QFont("Courier New", 7))
         self._proc_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; border: none;")
         ip_lay.addWidget(self._proc_lbl)
 
         os_name = {"Windows": "WIN", "Darwin": "macOS", "Linux": "LINUX"}.get(_OS, _OS.upper())
         os_lbl = QLabel(f"OS  {os_name}")
-        os_lbl.setFont(QFont("Courier New", 8))
+        os_lbl.setFont(QFont("Courier New", 7))
         os_lbl.setStyleSheet(f"color: {C.ACC2}; background: transparent; border: none;")
         ip_lay.addWidget(os_lbl)
 
         lay.addWidget(info_panel)
-        lay.addSpacing(4)
 
         # Live mobile connection card — uses the existing cyan/yellow HUD theme.
         mobile_panel = QWidget()
@@ -4079,14 +4395,14 @@ class MainWindow(QMainWindow):
             f"background: {C.PANEL2}; border: 1px solid {C.BORDER_A}; border-radius: 4px;"
         )
         mobile_lay = QVBoxLayout(mobile_panel)
-        mobile_lay.setContentsMargins(6, 6, 6, 6)
-        mobile_lay.setSpacing(4)
+        mobile_lay.setContentsMargins(6, 5, 6, 5)
+        mobile_lay.setSpacing(2)
         mobile_hdr = QLabel("◈ MOBILE LINK")
         mobile_hdr.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
         mobile_hdr.setStyleSheet(f"color: {C.PRI}; background: transparent; border: none;")
         mobile_lay.addWidget(mobile_hdr)
         self._mobile_status_lbl = QLabel("●  CHECKING...")
-        self._mobile_status_lbl.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+        self._mobile_status_lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
         self._mobile_status_lbl.setStyleSheet(f"color: {C.ACC2}; background: transparent; border: none;")
         mobile_lay.addWidget(self._mobile_status_lbl)
         self._mobile_detail_lbl = QLabel("Waiting for link")
@@ -4096,10 +4412,63 @@ class MainWindow(QMainWindow):
         mobile_lay.addWidget(self._mobile_detail_lbl)
         lay.addWidget(mobile_panel)
 
+        # Gemini API QuotaGuard HUD Card — directly below MOBILE LINK & above AI CORE ACTIVE
+        self._quota_panel = QWidget()
+        self._quota_panel.setStyleSheet(
+            f"background: {C.PANEL2}; border: 1px solid {C.BORDER_A}; border-radius: 4px;"
+        )
+        q_lay = QVBoxLayout(self._quota_panel)
+        q_lay.setContentsMargins(6, 5, 6, 5)
+        q_lay.setSpacing(3)
+
+        q_hdr_row = QHBoxLayout()
+        q_hdr_row.setContentsMargins(0, 0, 0, 0)
+        q_hdr_row.setSpacing(4)
+        self._quota_hdr_lbl = QLabel("• API QUOTA")
+        self._quota_hdr_lbl.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._quota_hdr_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent; border: none;")
+        q_hdr_row.addWidget(self._quota_hdr_lbl)
+        q_hdr_row.addStretch()
+        self._quota_model_lbl = QLabel("[gemini-3.5-flash-lite]")
+        self._quota_model_lbl.setFont(QFont("Courier New", 6, QFont.Weight.Bold))
+        self._quota_model_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; border: none;")
+        q_hdr_row.addWidget(self._quota_model_lbl)
+        q_lay.addLayout(q_hdr_row)
+
+        self._qbar_rpm = _QuotaBar("RPM (Req/Min)", height_px=21)
+        self._qbar_tpm = _QuotaBar("TPM (Tokens/Min)", height_px=21)
+        self._qbar_rpd = _QuotaBar("RPD (Req/Day)", height_px=21)
+        q_lay.addWidget(self._qbar_rpm)
+        q_lay.addWidget(self._qbar_tpm)
+        q_lay.addWidget(self._qbar_rpd)
+
+        q_div = QFrame()
+        q_div.setFrameShape(QFrame.Shape.HLine)
+        q_div.setFixedHeight(1)
+        q_div.setStyleSheet(f"background: {C.BORDER}; border: none;")
+        q_lay.addWidget(q_div)
+
+        self._qbar_load = _QuotaBar("QUOTA LOAD", marker_pct=90.0, height_px=22)
+        q_lay.addWidget(self._qbar_load)
+
+        self._quota_footer_lbl = QLabel("● ACTIVE • 90% Safety Guard Armed")
+        self._quota_footer_lbl.setWordWrap(True)
+        self._quota_footer_lbl.setFont(QFont("Courier New", 6, QFont.Weight.Bold))
+        self._quota_footer_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent; border: none;")
+        q_lay.addWidget(self._quota_footer_lbl)
+
+        lay.addWidget(self._quota_panel)
+
         self._mobile_status_timer = QTimer(self)
         self._mobile_status_timer.setInterval(1500)
         self._mobile_status_timer.timeout.connect(self._refresh_mobile_status)
         self._mobile_status_timer.start()
+
+        self._quota_timer = QTimer(self)
+        self._quota_timer.setInterval(1000)
+        self._quota_timer.timeout.connect(self._refresh_quota_timer)
+        self._quota_timer.start()
+        self._refresh_quota_timer()
 
         lay.addStretch()
 
@@ -4113,11 +4482,75 @@ class MainWindow(QMainWindow):
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lbl.setStyleSheet(
                 f"color: {col}; background: {C.PANEL2};"
-                f"border: 1px solid {C.BORDER_A}; border-radius: 3px; padding: 4px;"
+                f"border: 1px solid {C.BORDER_A}; border-radius: 3px; padding: 3px;"
             )
             lay.addWidget(lbl)
 
         return w
+
+    def _refresh_quota_timer(self) -> None:
+        try:
+            from quota_guard import quota_guard
+            self._apply_quota_status(quota_guard.get_active_status())
+        except Exception:
+            pass
+
+    def _apply_quota_status(self, st: dict) -> None:
+        if not isinstance(st, dict) or not hasattr(self, "_quota_panel"):
+            return
+        model = str(st.get("model") or "gemini-3.5-flash-lite")
+        short_model = model if len(model) <= 18 else (model[:16] + "..")
+        self._quota_model_lbl.setText(f"[{short_model}]")
+        self._quota_model_lbl.setToolTip(model)
+
+        rpm = st.get("rpm") or {}
+        tpm = st.get("tpm") or {}
+        rpd = st.get("rpd") or {}
+        usage_pct = int(st.get("usage_percent") or 0)
+        paused = bool(st.get("paused"))
+        warn = bool(st.get("warning_triggered"))
+        retry_s = int(st.get("retry_after_sec") or 0)
+
+        def _pct(used, lim):
+            if lim is None or lim <= 0:
+                return 0.0
+            return min(100.0, (float(used) / float(lim)) * 100.0)
+
+        def _fmt_lim(used, lim):
+            return f"{used} / ∞" if lim is None else f"{used} / {lim}"
+
+        if usage_pct >= 100:
+            border_col = C.RED
+            bar_override = C.RED
+            hdr_col = C.RED
+            self._quota_footer_lbl.setText(f"⚠ QUOTA EXCEEDED ({usage_pct}%) • Active")
+            self._quota_footer_lbl.setStyleSheet(f"color: {C.RED}; background: transparent; border: none;")
+        elif warn or usage_pct >= 75:
+            border_col = C.ACC2
+            bar_override = C.ACC2
+            hdr_col = C.ACC2
+            self._quota_footer_lbl.setText(f"⚠ WARNING • Quota Near Limit ({usage_pct}%)")
+            self._quota_footer_lbl.setStyleSheet(f"color: {C.ACC2}; background: transparent; border: none;")
+        else:
+            border_col = C.BORDER_A
+            bar_override = None
+            hdr_col = C.PRI
+            self._quota_footer_lbl.setText("● ACTIVE • Monitoring Usage")
+            self._quota_footer_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent; border: none;")
+
+        self._quota_panel.setStyleSheet(
+            f"background: {C.PANEL2}; border: 1px solid {border_col}; border-radius: 4px;"
+        )
+        self._quota_hdr_lbl.setStyleSheet(f"color: {hdr_col}; background: transparent; border: none;")
+
+        rpm_u, rpm_l = int(rpm.get("used") or 0), rpm.get("limit")
+        tpm_u, tpm_l = int(tpm.get("used") or 0), tpm.get("limit")
+        rpd_u, rpd_l = int(rpd.get("used") or 0), rpd.get("limit")
+
+        self._qbar_rpm.set_quota(_pct(rpm_u, rpm_l), _fmt_lim(rpm_u, rpm_l), bar_override)
+        self._qbar_tpm.set_quota(_pct(tpm_u, tpm_l), _fmt_lim(tpm_u, tpm_l), bar_override)
+        self._qbar_rpd.set_quota(_pct(rpd_u, rpd_l), _fmt_lim(rpd_u, rpd_l), bar_override)
+        self._qbar_load.set_quota(float(usage_pct), f"{usage_pct}%", bar_override)
 
     def set_mobile_status_provider(self, provider) -> None:
         """Set a callable returning the live remote-device status dictionary."""
@@ -4373,6 +4806,10 @@ class MainWindow(QMainWindow):
         self._hud_btn = _row(QPushButton())
         self._hud_btn.clicked.connect(self._toggle_hud_style)
         self._refresh_hud_btn()
+
+        self._live_screen_btn = _row(QPushButton())
+        self._live_screen_btn.clicked.connect(self._toggle_live_screen)
+        self._apply_live_screen(self._live_screen_active)
 
         w.adjustSize()
         return w
@@ -4952,7 +5389,7 @@ class MainWindow(QMainWindow):
             l.setStyleSheet(f"color: {color}; background: transparent;")
             return l
 
-        lay.addWidget(_fl("[F4] Mute  ·  [F11] Fullscreen"))
+        lay.addWidget(_fl("[F4] Mute  ·  [F8] Live Screen  ·  [F11] Fullscreen"))
         lay.addStretch()
         lay.addWidget(_fl("By FatihMakes", C.PRI_DIM))
         return w
@@ -5233,6 +5670,59 @@ class MainWindow(QMainWindow):
             "SYS: HUD switched to the animated face." if want == "face"
             else "SYS: HUD switched to the reactor core.")
 
+    def _apply_live_screen(self, active: bool) -> None:
+        self._live_screen_active = bool(active)
+        if hasattr(self, "_island_bridge"):
+            self._island_bridge.set_live_screen_active(self._live_screen_active)
+        if hasattr(self, "_live_screen_hdr_btn"):
+            if self._live_screen_active:
+                self._live_screen_hdr_btn.setText("👁 LIVE SCREEN")
+                self._live_screen_hdr_btn.setStyleSheet(
+                    f"QPushButton {{ background: #001a08; color: {C.GREEN}; "
+                    f"border: 1px solid {C.GREEN_D}; border-radius: 4px; padding: 0 8px; }}"
+                    f"QPushButton:hover {{ background: #002410; }}"
+                )
+            else:
+                self._live_screen_hdr_btn.setText("👁 SCREEN: OFF")
+                self._live_screen_hdr_btn.setStyleSheet(
+                    f"QPushButton {{ background: transparent; color: {C.TEXT_DIM}; "
+                    f"border: 1px solid {C.BORDER}; border-radius: 4px; padding: 0 8px; }}"
+                    f"QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI_DIM}; }}"
+                )
+        if hasattr(self, "_live_screen_btn"):
+            _on = (
+                f"QPushButton {{ background: #001a08; color: {C.GREEN}; "
+                f"border: 1px solid {C.GREEN_D}; border-radius: 3px; "
+                f"text-align: left; padding: 0 8px; }}"
+                f"QPushButton:hover {{ background: #002010; }}"
+            )
+            _off = (
+                f"QPushButton {{ background: transparent; color: {C.TEXT_DIM}; "
+                f"border: 1px solid {C.BORDER}; border-radius: 3px; "
+                f"text-align: left; padding: 0 8px; }}"
+                f"QPushButton:hover {{ color: {C.TEXT}; border: 1px solid {C.BORDER_B}; }}"
+            )
+            self._live_screen_btn.setText(
+                "👁  LIVE SCREEN: ON [F8]" if self._live_screen_active
+                else "👁  LIVE SCREEN: OFF [F8]"
+            )
+            self._live_screen_btn.setStyleSheet(_on if self._live_screen_active else _off)
+            self._live_screen_btn.setToolTip(
+                "Streaming desktop changes live to JARVIS. Click or press F8 to stop."
+                if self._live_screen_active else
+                "Let JARVIS continuously see changes on your PC screen. Click or press F8."
+            )
+
+    def _toggle_live_screen(self) -> None:
+        want = not self._live_screen_active
+        if self.on_live_screen_toggle:
+            try:
+                self.on_live_screen_toggle(want)
+                return
+            except Exception as e:
+                self._log.append_log(f"ERR: Live Screen toggle failed — {e}")
+        self._apply_live_screen(want)
+
     def _toggle_ptt(self):
         from memory.config_manager import (get_push_to_talk_enabled,
                                            save_push_to_talk_enabled)
@@ -5427,7 +5917,9 @@ class MainWindow(QMainWindow):
             data["user_name"] = user_name.strip()
             if ui_color:
                 data["ui_color"] = ui_color.strip().lower()
-            API_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+            _p = user_config_path()
+            _p.parent.mkdir(parents=True, exist_ok=True)
+            _p.write_text(json.dumps(data, indent=4), encoding="utf-8")
             self._log.append_log(f"SYS: Identity updated — {display}")
             if color_changed:
                 self._log.append_log(f"SYS: UI colour applied — {ui_color}")
@@ -5532,10 +6024,189 @@ class MainWindow(QMainWindow):
     def _on_clipboard_changed(self):
         try:
             text = QApplication.clipboard().text().strip()
+            if not text:
+                return
+            from core.smart_clipboard import content_hash, detect_clipboard_suggestion
+            h = content_hash(text)
+            # Loop prevention: ignore content we just received from Mobile
+            if h == self._last_clip_hash:
+                return
+            self._last_clip_hash = h
             if len(text) >= 10:
                 self._clipboard_sig.emit(text)
+            # Trigger Dynamic Island Smart Clipboard Suggestion pill (~6s)
+            sug = detect_clipboard_suggestion(text)
+            if sug and hasattr(self, "_island_bridge"):
+                self._island_bridge.show_clipboard_suggestion(sug["label"], sug["kind"], sug["payload"])
+            # Push to Mobile over WebSocket if enabled
+            if self._clip_sync_enabled and self.on_clipboard_changed:
+                try:
+                    self.on_clipboard_changed(text, h)
+                except Exception:
+                    pass
         except Exception:
             pass
+
+    def _apply_remote_clipboard(self, text: str, chash: str) -> None:
+        if not self._clip_sync_enabled or not text:
+            return
+        from core.smart_clipboard import content_hash, detect_clipboard_suggestion
+        h = chash or content_hash(text)
+        if h == self._last_clip_hash:
+            return
+        self._last_clip_hash = h
+        QApplication.clipboard().setText(text)
+        sug = detect_clipboard_suggestion(text)
+        if sug and hasattr(self, "_island_bridge"):
+            self._island_bridge.show_clipboard_suggestion(sug["label"], sug["kind"], sug["payload"])
+
+    def _toggle_clip_sync(self) -> None:
+        self._clip_sync_enabled = not self._clip_sync_enabled
+        self._style_clip_sync_btn()
+        self._log.append_log(
+            f"SYS: Smart Clipboard sync {'enabled' if self._clip_sync_enabled else 'paused'}."
+        )
+
+    def _style_clip_sync_btn(self) -> None:
+        if not hasattr(self, "_clip_sync_btn"):
+            return
+        if getattr(self, "_clip_sync_enabled", True):
+            self._clip_sync_btn.setStyleSheet(
+                f"QPushButton {{ background: rgba(0, 212, 255, 0.14); color: {C.PRI}; "
+                f"border: 1px solid {C.PRI_DIM}; border-radius: 4px; padding: 0 7px; }}"
+                f"QPushButton:hover {{ border-color: {C.PRI}; }}"
+            )
+        else:
+            self._clip_sync_btn.setStyleSheet(
+                f"QPushButton {{ background: transparent; color: {C.TEXT_DIM}; "
+                f"border: 1px solid {C.BORDER}; border-radius: 4px; padding: 0 7px; }}"
+            )
+
+    def _on_island_clip_suggest(self, kind: str, payload: str) -> None:
+        try:
+            if kind == "url":
+                import webbrowser
+                webbrowser.open(payload)
+            elif kind == "otp":
+                QApplication.clipboard().setText(payload)
+                self._log.append_log(f"SYS: OTP '{payload}' ready to paste.")
+            elif kind == "traceback" and self.on_text_command:
+                threading.Thread(
+                    target=self.on_text_command,
+                    args=(f"Explain this Python error briefly and suggest the fix:\n{payload}",),
+                    daemon=True,
+                ).start()
+        except Exception:
+            pass
+
+    def _on_island_media_control(self, action: str) -> None:
+        try:
+            from core.media_now_playing import send_media_key
+            send_media_key(action)
+        except Exception:
+            pass
+
+    def _quit_jarvis_from_island(self) -> None:
+        """Cleanly exit JARVIS when the Close (✕) button on the Dynamic Island is clicked."""
+        try:
+            if hasattr(self, "_island"):
+                self._island.shutdown()
+                self._island.hide()
+            if hasattr(self, "_morph_ghost") and self._morph_ghost is not None:
+                self._morph_ghost.hide()
+            self.close()
+        finally:
+            QApplication.quit()
+
+    def _start_media_poll(self) -> None:
+        def _loop():
+            last_title = ""
+            while not self._media_poll_stop.is_set():
+                try:
+                    from core.media_now_playing import get_now_playing_title
+                    title = get_now_playing_title()
+                    if title != last_title:
+                        last_title = title
+                        self._island_bridge.update_media_track(title)
+                except Exception:
+                    pass
+                self._media_poll_stop.wait(4.0)
+        threading.Thread(target=_loop, daemon=True, name="island-media").start()
+
+    def _open_memory_viewer(self) -> None:
+        from PyQt6.QtWidgets import QDialog, QListWidget
+        from memory_store import memory_store
+        dlg = QDialog(self)
+        dlg.setWindowTitle("JARVIS Persistent Memory (jarvis_memory.db)")
+        dlg.resize(520, 360)
+        dlg.setStyleSheet(f"background: {C.DARK}; color: {C.TEXT};")
+        v = QVBoxLayout(dlg)
+        lst = QListWidget(dlg)
+        lst.setStyleSheet(f"background: {C.PANEL2}; color: {C.TEXT}; border: 1px solid {C.BORDER};")
+        v.addWidget(lst)
+
+        def _reload():
+            lst.clear()
+            rows = memory_store.recall_memory("", limit=100)
+            if not rows:
+                lst.addItem("(No stored facts yet)")
+            for r in rows:
+                lst.addItem(f"[{r['category']}] {r['key']} = {r['value']}")
+
+        _reload()
+        row = QHBoxLayout()
+        clr = QPushButton("Clear All Memory")
+        clr.setStyleSheet(f"background: #2b0c12; color: {C.RED}; border: 1px solid {C.RED}; padding: 5px 12px;")
+        clr.clicked.connect(lambda: (memory_store.clear_all_facts(), _reload()))
+        cls = QPushButton("Close")
+        cls.setStyleSheet(f"background: {C.PANEL2}; color: {C.PRI}; border: 1px solid {C.PRI_DIM}; padding: 5px 12px;")
+        cls.clicked.connect(dlg.accept)
+        row.addWidget(clr)
+        row.addStretch()
+        row.addWidget(cls)
+        v.addLayout(row)
+        dlg.exec()
+
+    def _open_skills_viewer(self) -> None:
+        from PyQt6.QtWidgets import QDialog, QListWidget
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Plugins & Skills (MCP)")
+        dlg.resize(540, 340)
+        dlg.setStyleSheet(f"background: {C.DARK}; color: {C.TEXT};")
+        v = QVBoxLayout(dlg)
+        lst = QListWidget(dlg)
+        lst.setStyleSheet(f"background: {C.PANEL2}; color: {C.TEXT}; border: 1px solid {C.BORDER};")
+        v.addWidget(lst)
+
+        def _render(rows):
+            lst.clear()
+            if not rows:
+                lst.addItem("(No MCP plugins discovered in plugins/ or mcp_servers.json)")
+            for r in rows:
+                icon = "🟢" if r.get("status") == "Connected" else "🔴"
+                err = f" — {r['error']}" if r.get("error") else ""
+                lst.addItem(f"{icon}  {r.get('name')}  [{r.get('status')}]  ·  {r.get('tools', 0)} tools{err}")
+
+        initial = self.mcp_get_status() if callable(self.mcp_get_status) else []
+        _render(initial)
+
+        def _do_reload():
+            if callable(self.on_mcp_reload):
+                rows = self.on_mcp_reload()
+                _render(rows)
+
+        row = QHBoxLayout()
+        rld = QPushButton("Reload Skills")
+        rld.setStyleSheet(f"background: rgba(0, 212, 255, 0.16); color: {C.PRI}; border: 1px solid {C.PRI}; padding: 5px 12px;")
+        rld.clicked.connect(_do_reload)
+        cls = QPushButton("Close")
+        cls.setStyleSheet(f"background: {C.PANEL2}; color: {C.TEXT_DIM}; border: 1px solid {C.BORDER}; padding: 5px 12px;")
+        cls.clicked.connect(dlg.accept)
+        row.addWidget(rld)
+        row.addStretch()
+        row.addWidget(cls)
+        v.addLayout(row)
+        dlg.exec()
 
     def _show_clipboard_panel(self, text: str):
         self._clipboard_panel.show_clipboard(text)
@@ -5573,12 +6244,38 @@ class MainWindow(QMainWindow):
         self._muted = muted
         self.hud.muted = muted
         self._style_mute_btn()
+        self._style_mute_hdr_btn()
+        if hasattr(self, "_island_bridge"):
+            self._island_bridge.set_muted(muted)
         if muted:
             self._apply_state("MUTED")
-            self._log.append_log("SYS: Microphone muted." + (f" {note}" if note else ""))
+            self._log.append_log("SYS: JARVIS muted — wake-word & voice suspended." + (f" {note}" if note else ""))
         else:
             self._apply_state("LISTENING")
-            self._log.append_log("SYS: Microphone active." + (f" {note}" if note else ""))
+            self._log.append_log("SYS: JARVIS unmuted — voice active." + (f" {note}" if note else ""))
+        if self.on_mute_changed:
+            try:
+                self.on_mute_changed(muted)
+            except Exception:
+                pass
+
+    def _style_mute_hdr_btn(self):
+        if not hasattr(self, "_mute_hdr_btn"):
+            return
+        if self._muted:
+            self._mute_hdr_btn.setText("🔇 MUTED")
+            self._mute_hdr_btn.setStyleSheet(
+                f"QPushButton {{ background: #1c050a; color: {C.RED}; "
+                f"border: 1px solid {C.RED}; border-radius: 4px; padding: 0 8px; }}"
+                f"QPushButton:hover {{ background: #2c0810; }}"
+            )
+        else:
+            self._mute_hdr_btn.setText("🎙 MIC ON")
+            self._mute_hdr_btn.setStyleSheet(
+                f"QPushButton {{ background: #00140a; color: {C.GREEN}; "
+                f"border: 1px solid {C.GREEN_D}; border-radius: 4px; padding: 0 8px; }}"
+                f"QPushButton:hover {{ background: #002010; }}"
+            )
 
     def _style_mute_btn(self):
         if self._muted:
@@ -5608,13 +6305,156 @@ class MainWindow(QMainWindow):
             threading.Thread(target=self.on_text_command, args=(txt,), daemon=True).start()
 
     def _apply_state(self, state: str):
-        self.hud.state    = state
-        self.hud.speaking = (state == "SPEAKING")
+        norm = str(state or "").upper()
+        # Display SLEEPING only when explicitly muted; keep HUD live as LISTENING when active
+        if norm == "SLEEPING" and self._ready and not getattr(self, "_muted", False):
+            norm = "LISTENING"
+        self.hud.state    = norm
+        self.hud.speaking = (norm == "SPEAKING")
+        self.hud.update()
+        # Keep the Dynamic Island out of the main HUD's permanent resting LISTENING state;
+        # the Island's LISTENING pill is explicitly triggered by wake-word, PTT hold, or VAD.
+        if hasattr(self, "_island_bridge"):
+            if norm in ("THINKING", "SPEAKING", "SLEEPING", "IDLE"):
+                self._island_bridge.set_state(norm)
+
+    # ── Dynamic Island Mode & Minimize-to-Island animation ────────────────────
+    def _update_island_toggle_btn(self) -> None:
+        if not hasattr(self, "_island_toggle_btn"):
+            return
+        if self._island_enabled:
+            self._island_toggle_btn.setText("● Dynamic Island Mode")
+            self._island_toggle_btn.setStyleSheet(
+                "QPushButton { background: rgba(15, 23, 42, 0.92); color: #22d3ee; "
+                "border: 1px solid rgba(34, 211, 238, 0.75); border-radius: 13px; padding: 0 10px; }"
+                "QPushButton:hover { background: rgba(30, 41, 59, 0.95); }"
+            )
+        else:
+            self._island_toggle_btn.setText("○ Dynamic Island Mode")
+            self._island_toggle_btn.setStyleSheet(
+                f"QPushButton {{ background: transparent; color: {C.TEXT_DIM}; "
+                f"border: 1px solid {C.BORDER}; border-radius: 13px; padding: 0 10px; }}"
+                f"QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI_DIM}; }}"
+            )
+
+    def _toggle_dynamic_island(self) -> None:
+        self._island_enabled = not self._island_enabled
+        try:
+            from memory.config_manager import save_dynamic_island_enabled
+            save_dynamic_island_enabled(self._island_enabled)
+        except Exception as e:
+            self._log.append_log(f"ERR: Could not save Dynamic Island setting — {e}")
+        self._update_island_toggle_btn()
+        if self._island_enabled:
+            self._island.show_immediately(bounce=True)
+            self._log.append_log("SYS: Dynamic Island ON.")
+        else:
+            self._island.hide_animated()
+            if not self.isVisible():
+                self.showNormal()
+                self.raise_()
+                self.activateWindow()
+            self._log.append_log("SYS: Dynamic Island OFF.")
+
+    def _on_island_command(self, txt: str) -> None:
+        txt = (txt or "").strip()
+        if not txt:
+            return
+        self._log.append_log(f"You: {txt}")
+        if self.on_text_command:
+            threading.Thread(target=self.on_text_command, args=(txt,), daemon=True).start()
+
+    def _animate_minimize_to_island(self) -> None:
+        if self._island_animating or not hasattr(self, "_island"):
+            return
+        self._island_animating = True
+        self._saved_normal_geo = QRect(self.frameGeometry())
+        end_geo = QRect(self._island.mapToGlobal(QPoint(0, 0)), self._island.size())
+
+        def _finish():
+            self._island_animating = False
+            self._island.show_immediately(bounce=True)
+
+        try:
+            from particle_transition import morph_window_close
+            morph_window_close(self, end_geo, on_complete=_finish)
+        except Exception:
+            self.hide()
+            _finish()
+
+    def _restore_from_island(self) -> None:
+        if self._island_animating:
+            return
+        if self.isVisible() and not self.isMinimized():
+            if hasattr(self, "_island"):
+                self._island.hide()
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+            return
+        self._island_animating = True
+        target_geo = QRect(self._saved_normal_geo) if self._saved_normal_geo else QRect(self.frameGeometry())
+        start_geo = (
+            QRect(self._island.mapToGlobal(QPoint(0, 0)), self._island.size())
+            if (hasattr(self, "_island") and self._island.isVisible())
+            else (self._island.current_target_rect() if hasattr(self, "_island") else target_geo)
+        )
+
+        if hasattr(self, "_island"):
+            self._island._anim_timer.stop()
+            self._island.collapse()
+            self._island.hide()
+
+        def _finish():
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+            self._island_animating = False
+
+        try:
+            from particle_transition import morph_window_open
+            morph_window_open(self, start_geo, target_geo, on_complete=_finish)
+        except Exception:
+            self.setGeometry(target_geo)
+            self.setWindowOpacity(1.0)
+            self.show()
+            self.raise_()
+            self.activateWindow()
+            _finish()
+
+    def changeEvent(self, event) -> None:
+        if (
+            event.type() == QEvent.Type.WindowStateChange
+            and self._island_enabled
+            and not self._island_animating
+            and self.isMinimized()
+        ):
+            # Undo native minimize immediately, then play smooth shrink-and-glide into Island
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+            QTimer.singleShot(0, self._animate_minimize_to_island)
+            event.accept()
+            return
+        super().changeEvent(event)
+
+    def closeEvent(self, event) -> None:
+        if hasattr(self, "_media_poll_stop"):
+            self._media_poll_stop.set()
+        if hasattr(self, "_morph_ghost") and self._morph_ghost is not None:
+            try:
+                self._morph_ghost.hide()
+            except Exception:
+                pass
+        if hasattr(self, "_island"):
+            try:
+                self._island.shutdown()
+                self._island.hide()
+            except Exception:
+                pass
+        super().closeEvent(event)
 
     def _check_config(self) -> bool:
-        if not API_FILE.exists(): return False
+        p = user_config_path()
+        if not p.exists(): return False
         try:
-            d = json.loads(API_FILE.read_text(encoding="utf-8"))
+            d = json.loads(p.read_text(encoding="utf-8"))
             return bool(d.get("gemini_api_key")) and bool(d.get("os_system"))
         except Exception:
             return False
@@ -5633,16 +6473,20 @@ class MainWindow(QMainWindow):
         self._overlay = ov
 
     def _on_setup_done(self, key: str, os_name: str):
-        os.makedirs(CONFIG_DIR, exist_ok=True)
-        API_FILE.write_text(
-            json.dumps({"gemini_api_key": key, "os_system": os_name}, indent=4),
-            encoding="utf-8",
-        )
+        p = user_config_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        existing = _read_full_config()
+        existing["gemini_api_key"] = key.strip()
+        existing["os_system"] = os_name
+        p.write_text(json.dumps(existing, indent=4), encoding="utf-8")
+        # Live-reload key into active env so Gemini/FastAPI engine picks it up immediately
+        os.environ["GEMINI_API_KEY"] = key.strip()
         self._ready = True
         if self._overlay:
             self._overlay.hide()
             self._overlay = None
-        self._apply_state("LISTENING")
+        # Sync center HUD state to live active state (never stuck on SLEEPING)
+        self._apply_state("MUTED" if getattr(self, "_muted", False) else "LISTENING")
         self._assistant_name = _read_full_config().get("assistant_name", "JARVIS") or "JARVIS"
         self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
 
@@ -5660,8 +6504,42 @@ class JarvisUI:
     def __init__(self, face_path: str, size=None):
         self._app = QApplication.instance() or QApplication(sys.argv)
         self._app.setStyle("Fusion")
+        self._app.setApplicationName("J.A.R.V.I.S")
+        try:
+            from core.paths import resource_path as _rp
+            _ico = _rp("assets", "jarvis.ico")
+            if _ico.exists():
+                self._app.setWindowIcon(QIcon(str(_ico)))
+        except Exception:
+            pass
+        # Show login dialog before Setup/HUD when cloud auth is configured and no session exists
+        try:
+            from core.auth_manager import auth_manager
+            if auth_manager.is_configured() and not auth_manager.restore_session():
+                from ui_login import LoginWindow
+                login = LoginWindow(auth_manager)
+                login.exec()
+        except Exception:
+            pass
+        # Run 2-Step Post-Login Setup Wizard BEFORE showing the main HUD
+        try:
+            from ui_setup_wizard import SetupWizard, needs_setup_wizard
+            if needs_setup_wizard():
+                wiz = SetupWizard()
+                wiz.exec()
+        except Exception:
+            pass
         self._win = MainWindow(face_path)
         self.root = _RootShim(self._app)
+        if self._win._overlay:
+            self._win._overlay.hide()
+            self._win._overlay.deleteLater()
+            self._win._overlay = None
+        self._win._ready = self._win._check_config()
+        # Sync center HUD state directly to active state (never stuck on SLEEPING)
+        self._win._apply_state("MUTED" if getattr(self._win, "_muted", False) else "LISTENING")
+        if self._win._ready:
+            self._win._log.append_log(f"SYS: Initialised. {self._win._assistant_name} online.")
         self._win.show()
 
     def set_mobile_status_provider(self, provider) -> None:
@@ -5675,6 +6553,18 @@ class JarvisUI:
     def muted(self, v: bool):
         if v != self._win._muted:
             self._win._toggle_mute()
+
+    def set_muted(self, muted: bool) -> None:
+        """Thread-safe: sync global Mute state into the Qt UI thread."""
+        self._win._mute_sig.emit(bool(muted))
+
+    @property
+    def on_mute_changed(self):
+        return self._win.on_mute_changed
+
+    @on_mute_changed.setter
+    def on_mute_changed(self, cb):
+        self._win.on_mute_changed = cb
 
     @property
     def current_file(self) -> str | None:
@@ -5775,8 +6665,88 @@ class JarvisUI:
         GIL, so no signal/lock is needed for this cosmetic value."""
         try:
             self._win.hud.set_audio_level(level)
+            if hasattr(self._win, "_island_bridge"):
+                self._win._island_bridge.set_audio_level(level)
         except Exception:
             pass
+
+    def set_tool_status(self, text: str) -> None:
+        """Thread-safe: update the live tool micro-status badge on the Dynamic Island."""
+        try:
+            if hasattr(self._win, "_island_bridge"):
+                self._win._island_bridge.set_tool_status(text)
+        except Exception:
+            pass
+
+    def set_island_state(self, state: str) -> None:
+        """Thread-safe: explicitly drive the Dynamic Island voice state machine
+        (IDLE, LISTENING, THINKING, SPEAKING, SLEEPING)."""
+        try:
+            if hasattr(self._win, "_island_bridge"):
+                self._win._island_bridge.set_state(state)
+        except Exception:
+            pass
+
+    def set_island_ptt_held(self, held: bool) -> None:
+        """Thread-safe: tell the Dynamic Island whether Push-to-Talk is held."""
+        try:
+            if hasattr(self._win, "_island"):
+                self._win._island.set_ptt_held(bool(held))
+        except Exception:
+            pass
+
+    def request_user_approval(self, action_summary: str, timeout_sec: float = 20.0) -> bool:
+        """Thread-safe blocking approval prompt on the Dynamic Island."""
+        try:
+            if hasattr(self._win, "_island"):
+                return self._win._island.request_user_approval(action_summary, timeout_sec)
+        except Exception:
+            pass
+        return False
+
+    def start_island_timer(self, label: str, seconds: int) -> None:
+        """Thread-safe: start a live countdown timer inside the Dynamic Island."""
+        try:
+            if hasattr(self._win, "_island_bridge"):
+                self._win._island_bridge.start_timer(label, seconds)
+        except Exception:
+            pass
+
+    def update_progress(self, label: str, percent: int) -> None:
+        """Thread-safe: display background task progress inside the Dynamic Island."""
+        try:
+            if hasattr(self._win, "_island_bridge"):
+                self._win._island_bridge.update_progress(label, percent)
+        except Exception:
+            pass
+
+    def set_clipboard_from_remote(self, text: str, chash: str = "") -> None:
+        """Thread-safe: apply clipboard text received from Mobile without echoing back."""
+        self._win._remote_clip_sig.emit(str(text), str(chash))
+
+    @property
+    def on_clipboard_changed(self):
+        return self._win.on_clipboard_changed
+
+    @on_clipboard_changed.setter
+    def on_clipboard_changed(self, cb):
+        self._win.on_clipboard_changed = cb
+
+    @property
+    def mcp_get_status(self):
+        return self._win.mcp_get_status
+
+    @mcp_get_status.setter
+    def mcp_get_status(self, cb):
+        self._win.mcp_get_status = cb
+
+    @property
+    def on_mcp_reload(self):
+        return self._win.on_mcp_reload
+
+    @on_mcp_reload.setter
+    def on_mcp_reload(self, cb):
+        self._win.on_mcp_reload = cb
 
     def glance(self, dx: float, dy: float, hold: float = 1.1) -> None:
         """Ask the avatar to look somewhere for a moment (see HoloAvatar.glance)."""
@@ -5801,6 +6771,23 @@ class JarvisUI:
     @on_push_to_talk.setter
     def on_push_to_talk(self, cb):
         self._win.on_push_to_talk = cb
+
+    @property
+    def on_live_screen_toggle(self):
+        return self._win.on_live_screen_toggle
+
+    @on_live_screen_toggle.setter
+    def on_live_screen_toggle(self, cb):
+        self._win.on_live_screen_toggle = cb
+
+    def set_live_screen(self, active: bool) -> None:
+        """Thread-safe: update the Live Screen indicator in the HUD."""
+        self._win._live_screen_sig.emit(bool(active))
+
+    def update_quota(self, status: dict) -> None:
+        """Thread-safe: update the API QUOTA card in the left sidebar."""
+        if isinstance(status, dict):
+            self._win._quota_sig.emit(dict(status))
 
     def push_visemes(self, frames, hop: float, at: float) -> None:
         """Thread-safe: post a schedule of (level, openness, width) mouth frames

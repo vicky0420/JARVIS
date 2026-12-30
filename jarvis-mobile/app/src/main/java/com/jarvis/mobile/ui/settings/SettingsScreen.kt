@@ -34,6 +34,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.jarvis.mobile.JarvisApplication
 import com.jarvis.mobile.auth.SecureStorage
+import com.jarvis.mobile.service.JarvisAccessibilityService
 import com.jarvis.mobile.ui.theme.*
 
 @Composable
@@ -90,6 +91,20 @@ fun SettingsScreen(
     }
     val overlayAllowed = remember(refreshTick) {
         Settings.canDrawOverlays(context)
+    }
+    val screenCaptureEnabled = remember(refreshTick) {
+        JarvisAccessibilityService.isEnabled(context)
+    }
+    val writeSettingsAllowed = remember(refreshTick) {
+        Settings.System.canWrite(context)
+    }
+    val photosGranted = remember(refreshTick) {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
     }
 
     val singlePermLauncher = rememberLauncherForActivityResult(
@@ -367,6 +382,55 @@ fun SettingsScreen(
                             context.startActivity(intent)
                         } catch (_: Exception) {
                             openAppSettings(context)
+                        }
+                    }
+                )
+
+                SectionHudTitle("MOBILE CONTROL PERMISSIONS")
+                PermissionSettingRow(
+                    title = "Accessibility Service (Full Remote Control)",
+                    subtitle = "Enables UI tree inspection, tap, swipe, typing, global actions & screenshots",
+                    enabled = screenCaptureEnabled,
+                    onAction = {
+                        try {
+                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        } catch (_: Exception) {
+                            openAppSettings(context)
+                        }
+                    }
+                )
+
+                PermissionSettingRow(
+                    title = "Modify System Settings (Brightness)",
+                    subtitle = "Lets PC JARVIS adjust screen brightness (0-100%) remotely",
+                    enabled = writeSettingsAllowed,
+                    onAction = {
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            openAppSettings(context)
+                        }
+                    }
+                )
+
+                PermissionSettingRow(
+                    title = "Photos Access (Voice Photo Pull)",
+                    subtitle = "Lets PC JARVIS grab your latest photo or screenshot by voice",
+                    enabled = photosGranted,
+                    onAction = {
+                        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            Manifest.permission.READ_MEDIA_IMAGES
+                        } else {
+                            Manifest.permission.READ_EXTERNAL_STORAGE
+                        }
+                        if (photosGranted) {
+                            openAppSettings(context)
+                        } else {
+                            singlePermLauncher.launch(perm)
                         }
                     }
                 )

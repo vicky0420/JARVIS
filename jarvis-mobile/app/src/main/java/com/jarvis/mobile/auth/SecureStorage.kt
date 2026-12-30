@@ -33,13 +33,16 @@ class SecureStorage(context: Context) {
         private const val KEY_DEVICE_TOKEN = "device_token"
         private const val KEY_PAIRING_CODE = "pairing_code"
         private const val KEY_DEVICE_ID = "device_id"
+        private const val KEY_USER_ID = "synced_user_id"
+        private const val KEY_USER_DISPLAY_NAME = "synced_user_display_name"
         private const val KEY_TRUST_DEV_CERTS = "trust_dev_certs"
         private const val KEY_VOICE_REPLY_ENABLED = "voice_reply_enabled"
         private const val KEY_LIVE_LISTENING_ENABLED = "live_listening_enabled"
         private const val KEY_BACKGROUND_LINK_ENABLED = "background_link_enabled"
+        private const val KEY_SETUP_COMPLETE = "is_setup_complete"
 
-        // Default initial LAN address template from project context
-        const val DEFAULT_SERVER_URL = "https://100.105.106.25:8000"
+        // Blank by default for fresh installs — users configure via QR scan or Settings
+        const val DEFAULT_SERVER_URL = ""
     }
 
     var serverUrl: String
@@ -70,6 +73,14 @@ class SecureStorage(context: Context) {
         }
         private set(value) = sharedPreferences.edit().putString(KEY_DEVICE_ID, value).apply()
 
+    var userId: String?
+        get() = sharedPreferences.getString(KEY_USER_ID, null)
+        set(value) = sharedPreferences.edit().putString(KEY_USER_ID, value?.trim()).apply()
+
+    var userDisplayName: String?
+        get() = sharedPreferences.getString(KEY_USER_DISPLAY_NAME, null)
+        set(value) = sharedPreferences.edit().putString(KEY_USER_DISPLAY_NAME, value?.trim()).apply()
+
     var allowSelfSignedCertificates: Boolean
         get() = sharedPreferences.getBoolean(KEY_TRUST_DEV_CERTS, true)
         set(value) = sharedPreferences.edit().putBoolean(KEY_TRUST_DEV_CERTS, value).apply()
@@ -84,13 +95,22 @@ class SecureStorage(context: Context) {
 
     var backgroundLinkEnabled: Boolean
         get() = sharedPreferences.getBoolean(KEY_BACKGROUND_LINK_ENABLED, false)
-        set(value) = sharedPreferences.edit().putBoolean(KEY_BACKGROUND_LINK_ENABLED, value).apply()
+        set(value) {
+            sharedPreferences.edit().putBoolean(KEY_BACKGROUND_LINK_ENABLED, value).commit()
+        }
+
+    var isSetupComplete: Boolean
+        get() = sharedPreferences.getBoolean(KEY_SETUP_COMPLETE, false)
+        set(value) {
+            sharedPreferences.edit().putBoolean(KEY_SETUP_COMPLETE, value).commit()
+        }
 
     fun clearCredentials() {
         sharedPreferences.edit()
             .remove(KEY_SESSION_TOKEN)
             .remove(KEY_DEVICE_TOKEN)
             .remove(KEY_PAIRING_CODE)
-            .apply()
+            .putBoolean(KEY_SETUP_COMPLETE, false)
+            .commit()
     }
 }

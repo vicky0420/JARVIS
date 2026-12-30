@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JARVIS Teach Mode</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            width: 320px;
+            margin: 0;
+            padding: 18px;
+            background: #10141d;
+            color: #e8f0ff;
+            font-family: "Segoe UI", Arial, sans-serif;
+        }
+
+        .header {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 18px;
+        }
+
+        .logo {
+            width: 42px;
+            height: 42px;
+            display: grid;
+            place-items: center;
+            border: 1px solid #36d9ff;
+            border-radius: 12px;
+            color: #36d9ff;
+            font-size: 22px;
+            font-weight: bold;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 19px;
+        }
+
+        .subtitle {
+            margin-top: 4px;
+            color: #9caac0;
+            font-size: 12px;
+        }
+
+        .status-card {
+            padding: 14px;
+            margin-bottom: 16px;
+            background: #191f2c;
+            border: 1px solid #2c3547;
+            border-radius: 12px;
+        }
+
+        .status-label {
+            color: #9caac0;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        #status {
+            margin-top: 7px;
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        .dot {
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            margin-right: 7px;
+            border-radius: 50%;
+            background: #8b95a7;
+        }
+
+        .dot.recording {
+            background: #ff5263;
+        }
+
+        label {
+            display: block;
+            margin-bottom: 7px;
+            color: #b8c5da;
+            font-size: 12px;
+        }
+
+        input {
+            width: 100%;
+            padding: 11px;
+            margin-bottom: 12px;
+            border: 1px solid #354158;
+            border-radius: 8px;
+            outline: none;
+            background: #191f2c;
+            color: white;
+            font-size: 13px;
+        }
+
+        input:focus {
+            border-color: #36d9ff;
+        }
+
+        button {
+            width: 100%;
+            padding: 11px;
+            margin-bottom: 9px;
+            border: 0;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        button:disabled {
+            cursor: not-allowed;
+            opacity: 0.45;
+        }
+
+        #startBtn {
+            background: #36d9ff;
+            color: #08121b;
+        }
+
+        #stopBtn {
+            background: #ff5263;
+            color: white;
+        }
+
+        #saveBtn {
+            background: #263247;
+            color: #e8f0ff;
+            border: 1px solid #3b4a63;
+        }
+
+        #message {
+            min-height: 30px;
+            margin-top: 7px;
+            color: #aebbd0;
+            font-size: 12px;
+            line-height: 1.5;
+            overflow-wrap: anywhere;
+        }
+
+        .footer {
+            margin-top: 12px;
+            color: #718098;
+            font-size: 10px;
+            text-align: center;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="header">
+        <div class="logo">J</div>
+        <div>
+            <h1>JARVIS Teach Mode</h1>
+            <div class="subtitle">Browser Skill Recorder</div>
+        </div>
+    </div>
+
+    <div class="status-card">
+        <div class="status-label">Recording status</div>
+        <div id="status">
+            <span class="dot"></span>
+            Ready to teach
+        </div>
+    </div>
+
+    <label for="skillName">Skill name</label>
+    <input
+        id="skillName"
+        type="text"
+        placeholder="e.g. Open a website"
+        maxlength="80"
+    >
+
+    <button id="startBtn">Start Recording</button>
+    <button id="stopBtn" disabled>Stop Recording</button>
+    <button id="saveBtn" disabled>Save Skill</button>
+
+    <div id="message" role="status" aria-live="polite">
+        Choose a name and start recording.
+    </div>
+
+    <div class="footer">
+        Local recording · Review before replay
+    </div>
+
+    <script src="popup.js"></script>
+</body>
+</html>

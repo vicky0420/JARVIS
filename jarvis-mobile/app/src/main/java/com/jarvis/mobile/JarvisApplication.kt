@@ -11,6 +11,7 @@ import com.jarvis.mobile.network.JarvisApi
 import com.jarvis.mobile.network.JarvisWebSocket
 import com.jarvis.mobile.network.PhoneAudioStreamer
 import com.jarvis.mobile.network.PhoneVoiceSpeaker
+import com.jarvis.mobile.network.TailscaleMonitor
 import com.jarvis.mobile.service.JarvisLinkService
 
 class JarvisApplication : Application() {
@@ -29,10 +30,13 @@ class JarvisApplication : Application() {
         private set
     lateinit var webSocket: JarvisWebSocket
         private set
+    lateinit var tailscaleMonitor: TailscaleMonitor
+        private set
 
     override fun onCreate() {
         super.onCreate()
         secureStorage = SecureStorage(applicationContext)
+        tailscaleMonitor = TailscaleMonitor(applicationContext)
         api = JarvisApi(secureStorage, applicationContext)
         pairingManager = PairingManager(secureStorage, api)
         voiceSpeaker = PhoneVoiceSpeaker(initialEnabled = secureStorage.voiceReplyEnabled)
@@ -42,7 +46,12 @@ class JarvisApplication : Application() {
             voiceSpeaker = voiceSpeaker,
             onRefreshSession = { pairingManager.refreshSession() }
         )
-        actionHandler = PhoneActionHandler(applicationContext)
+        actionHandler = PhoneActionHandler(
+            context = applicationContext,
+            secureStorage = secureStorage,
+            api = api,
+            onRefreshSession = { pairingManager.refreshSession().isSuccess }
+        )
         webSocket = JarvisWebSocket(
             secureStorage = secureStorage,
             context = applicationContext,

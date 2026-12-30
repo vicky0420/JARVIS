@@ -260,13 +260,8 @@ def _focus_window(title: str) -> str:
 
     if os_name == "windows":
         try:
-            script = f'(New-Object -ComObject WScript.Shell).AppActivate("{title}")'
-            subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                capture_output=True, timeout=5, **_WIN_HIDE,
-            )
-            time.sleep(0.3)
-            return f"Focused window: {title}"
+            from actions.window_control import window_control
+            return window_control({"action": "focus", "target": title})
         except Exception as e:
             return f"focus_window (Windows) failed: {e}"
 

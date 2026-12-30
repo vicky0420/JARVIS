@@ -90,4 +90,51 @@ class PairingManager(
     }
 
     fun isPaired(): Boolean = !secureStorage.deviceToken.isNullOrBlank()
+
+    /**
+     * Parse either a JSON QR pairing payload (`{"ip","port","token","user_id","display_name"}`)
+     * or an `/auto-login` URL containing query params (`user_id`, `display_name`, `key`).
+     * Saves the synced PC user profile cleanly so mobile onboarding requires no separate login.
+     */
+    fun applyQrPairingPayload(raw: String): String? {
+        val text = raw.trim()
+        if (text.isBlank()) return null
+        return try {
+            if (text.startsWith("{")) {
+                val obj = org.json.JSONObject(text)
+                val tsIp = obj.optString("tailscale_ip").trim()
+                val ip = tsIp.ifBlank { obj.optString("ip").trim() }
+                val port = obj.optInt("port", 8000)
+                if (ip.isNotBlank()) {
+                    secureStorage.serverUrl = "https://$ip:$port"
+                }
+                val uid = obj.optString("user_id").trim()
+                val name = obj.optString("display_name").trim()
+                if (uid.isNotBlank()) secureStorage.userId = uid
+                if (name.isNotBlank()) secureStorage.userDisplayName = name
+                obj.optString("token").trim().ifBlank { null }
+            } else {
+                val uri = android.net.Uri.parse(text)
+                if (uri.scheme == "http" || uri.scheme == "https") {
+                    val tsIp = uri.getQueryParameter("tailscale_ip")?.trim().orEmpty()
+                    val host = tsIp.ifBlank { uri.host.orEmpty() }
+                    val port = if (uri.port > 0) uri.port else 8000
+                    if (host.isNotBlank()) {
+                        secureStorage.serverUrl = "${uri.scheme}://$host:$port"
+                    }
+                    uri.getQueryParameter("user_id")?.takeIf { it.isNotBlank() }?.let {
+                        secureStorage.userId = it
+                    }
+                    uri.getQueryParameter("display_name")?.takeIf { it.isNotBlank() }?.let {
+                        secureStorage.userDisplayName = it
+                    }
+                    uri.getQueryParameter("key")?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 }

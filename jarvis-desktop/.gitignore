@@ -11,13 +11,21 @@ config/whatsapp_web/          # a LINKED WhatsApp session — committing it hand
                               # somebody your WhatsApp account, not just a key
 **/token*.json                # Google OAuth tokens (Gmail / Calendar plugins)
 **/client_secret*.json        # Google OAuth client secrets
+client_secret_*.json
 *credentials*.json
+*.keystore
+*.jks
+session.dat
+config/session.dat
 .env
 .env.*
 
 # ── Personal data the assistant accumulates about you ─────────────────────────
 memory/long_term.json
 memory/*.db
+jarvis_memory.db
+quota_log.json
+config/paired_devices.json
 
 # ── Python build noise ────────────────────────────────────────────────────────
 __pycache__/

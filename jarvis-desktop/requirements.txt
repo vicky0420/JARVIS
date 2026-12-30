@@ -78,6 +78,8 @@ wmi;        sys_platform == "win32"
 # screen_agent (to aim without a model call), the WhatsApp pair, and
 # game_updater (Steam's install dialog).
 pywinauto;  sys_platform == "win32"
+keyring;    sys_platform == "win32"
+mcp[cli]>=1.0,<2             # Custom Skill & MCP Plugin System
 
 # ── Documents, media & hardware readouts ──────────────────────────────────────
 # Also try/except-guarded at the point of use. They are declared because a

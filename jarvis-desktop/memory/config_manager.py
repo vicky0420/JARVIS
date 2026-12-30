@@ -2,43 +2,48 @@ import json
 import sys
 from pathlib import Path
 
+from core.paths import app_dir, user_config_path
+
 def get_base_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent.parent
+    return app_dir()
 
 BASE_DIR    = get_base_dir()
 CONFIG_DIR  = BASE_DIR / "config"
 CONFIG_FILE = CONFIG_DIR / "api_keys.json"
 
+def _active_config_file() -> Path:
+    return user_config_path()
+
 def ensure_config_dir() -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    _active_config_file().parent.mkdir(parents=True, exist_ok=True)
 
 def config_exists() -> bool:
-    return CONFIG_FILE.exists()
+    return _active_config_file().exists()
 
 def save_api_keys(gemini_api_key: str) -> None:
-    ensure_config_dir()
+    cfg_file = _active_config_file()
+    cfg_file.parent.mkdir(parents=True, exist_ok=True)
 
     data: dict = {}
-    if CONFIG_FILE.exists():
+    if cfg_file.exists():
         try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            data = json.loads(cfg_file.read_text(encoding="utf-8"))
         except Exception:
             data = {}
 
     data["gemini_api_key"] = gemini_api_key.strip()
 
-    CONFIG_FILE.write_text(
+    cfg_file.write_text(
         json.dumps(data, indent=2),
         encoding="utf-8"
     )
 
 def load_api_keys() -> dict:
-    if not CONFIG_FILE.exists():
+    cfg_file = _active_config_file()
+    if not cfg_file.exists():
         return {}
     try:
-        return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        return json.loads(cfg_file.read_text(encoding="utf-8"))
     except Exception as e:
         print(f"❌ Failed to load api_keys.json: {e}")
         return {}
@@ -128,6 +133,15 @@ def get_push_to_talk_enabled() -> bool:
 
 def save_push_to_talk_enabled(enabled: bool) -> None:
     _save_flag("push_to_talk_enabled", enabled)
+
+
+def get_dynamic_island_enabled() -> bool:
+    """Whether the floating PC Dynamic Island overlay is enabled."""
+    return bool(load_api_keys().get("dynamic_island_enabled", False))
+
+
+def save_dynamic_island_enabled(enabled: bool) -> None:
+    _patch_config(dynamic_island_enabled=bool(enabled))
 
 
 HUD_STYLES = ("face", "core")

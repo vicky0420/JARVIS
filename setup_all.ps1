@@ -7,6 +7,20 @@ $ErrorActionPreference = "Continue"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
 
+# Support both repo layout (jarvis-desktop/ + jarvis-mobile/) and flat local layout
+$DesktopDir = if (Test-Path (Join-Path $Root "jarvis-desktop\main.py")) {
+    Join-Path $Root "jarvis-desktop"
+} else {
+    $Root
+}
+$MobileDir = if (Test-Path (Join-Path $Root "jarvis-mobile\gradlew.bat")) {
+    Join-Path $Root "jarvis-mobile"
+} elseif (Test-Path (Join-Path $Root "ANDROID\NEW FIX\gradlew.bat")) {
+    Join-Path $Root "ANDROID\NEW FIX"
+} else {
+    ""
+}
+
 Write-Host "`n=== 1. PC Tailscale Setup ===" -ForegroundColor Cyan
 $tsExe = "C:\Program Files\Tailscale\tailscale.exe"
 if (-not (Test-Path $tsExe) -and -not (Get-Command tailscale -ErrorAction SilentlyContinue)) {
@@ -23,13 +37,14 @@ if (Test-Path $tsExe) {
     }
 }
 
-Write-Host "`n=== 2. PC J.A.R.V.I.S Setup ===" -ForegroundColor Cyan
+Write-Host "`n=== 2. PC J.A.R.V.I.S Setup ($DesktopDir) ===" -ForegroundColor Cyan
 $py = Get-Command python -ErrorAction SilentlyContinue
 if (-not $py) {
     Write-Host "Python 3.10+ is required. Install from https://python.org" -ForegroundColor Red
     exit 1
 }
 
+Push-Location $DesktopDir
 if (-not (Test-Path ".venv\Scripts\python.exe")) {
     Write-Host "Creating Python virtual environment (.venv)..."
     python -m venv .venv
@@ -38,24 +53,26 @@ Write-Host "Installing Python dependencies..."
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller
 
-# Ensure clean writable user config directory (never commits/copies personal keys)
+# Ensure clean writable user config directory (never copies personal keys)
 $cfgDir = Join-Path $env:APPDATA "JARVIS\config"
 New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
 
 Write-Host "Building dist\J.A.R.V.I.S\J.A.R.V.I.S.exe..."
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean J.A.R.V.I.S.spec
 
-# Create Desktop shortcut named J.A.R.V.I.S
-$exePath = Join-Path $Root "dist\J.A.R.V.I.S\J.A.R.V.I.S.exe"
+# Create Desktop shortcut named J.A.R.V.I.S with Arc Reactor icon
+$exePath = Join-Path $DesktopDir "dist\J.A.R.V.I.S\J.A.R.V.I.S.exe"
+$icoPath = Join-Path $DesktopDir "assets\jarvis.ico"
 if (Test-Path $exePath) {
     $ws = New-Object -ComObject WScript.Shell
     $lnk = $ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "J.A.R.V.I.S.lnk"))
     $lnk.TargetPath = $exePath
     $lnk.WorkingDirectory = Split-Path -Parent $exePath
-    $lnk.IconLocation = $exePath
+    $lnk.IconLocation = if (Test-Path $icoPath) { $icoPath } else { $exePath }
     $lnk.Save()
     Write-Host "Created Desktop shortcut: J.A.R.V.I.S" -ForegroundColor Green
 }
+Pop-Location
 
 Write-Host "`n=== 3. Android USB (ADB) Install ===" -ForegroundColor Cyan
 $adb = Get-Command adb -ErrorAction SilentlyContinue
@@ -74,13 +91,13 @@ $jarvisApk = Join-Path $Root "releases\J.A.R.V.I.S Mobile.apk"
 if (Test-Path $jarvisApk) {
     Write-Host "Installing J.A.R.V.I.S Mobile.apk..."
     adb install -r $jarvisApk
-} elseif (Test-Path "ANDROID\NEW FIX\gradlew.bat") {
-    Write-Host "Building and installing J.A.R.V.I.S Mobile from source..."
-    Push-Location "ANDROID\NEW FIX"
+} elseif ($MobileDir) {
+    Write-Host "Building and installing J.A.R.V.I.S Mobile from $MobileDir..."
+    Push-Location $MobileDir
     .\gradlew.bat installDebug
     Pop-Location
 } else {
-    Write-Host "APK not found at releases\J.A.R.V.I.S Mobile.apk" -ForegroundColor Yellow
+    Write-Host "APK not found. Download J.A.R.V.I.S-Mobile.apk from GitHub Releases." -ForegroundColor Yellow
 }
 
 # Check Tailscale on Android

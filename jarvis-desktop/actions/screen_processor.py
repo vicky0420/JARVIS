@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -181,3 +182,75 @@ def _capture_camera() -> tuple[bytes, str]:
 
     _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, _JPEG_Q])
     return buf.tobytes(), "image/jpeg"
+
+
+class ScreenStreamWatcher:
+    """In-memory desktop frame watcher for continuous Live Screen mode.
+
+    Captures the primary display via ``mss`` and compares a tiny 64x36 grayscale
+    thumbnail against the last transmitted frame so identical static screens
+    cost zero encoding and zero Gemini video tokens.
+    """
+
+    def __init__(
+        self,
+        max_w: int = _IMG_MAX_W,
+        max_h: int = _IMG_MAX_H,
+        quality: int = 76,
+        diff_threshold: float = 2.2,
+        heartbeat_secs: float = 12.0,
+    ) -> None:
+        self.max_w = max_w
+        self.max_h = max_h
+        self.quality = quality
+        self.diff_threshold = diff_threshold
+        self.heartbeat_secs = heartbeat_secs
+        self._last_thumb: np.ndarray | None = None
+        self._last_sent_at: float = 0.0
+
+    def reset(self) -> None:
+        self._last_thumb = None
+        self._last_sent_at = 0.0
+
+    def capture_if_changed(self, force: bool = False) -> tuple[bytes | None, str, bool, float]:
+        """Grab primary screen and encode JPEG only if changed or forced.
+
+        Returns ``(jpeg_bytes_or_none, mime_type, changed, diff_score)``.
+        """
+        if not _MSS:
+            raise RuntimeError("mss is not installed. Run: pip install mss")
+
+        with mss.mss() as sct:
+            monitors = sct.monitors
+            target = monitors[1] if len(monitors) > 1 else monitors[0]
+            shot = sct.grab(target)
+            w, h = shot.size
+            # mss raw pixels are BGRA; convert straight to RGB PIL image in memory
+            if _PIL:
+                img = PIL.Image.frombytes("RGB", (w, h), shot.bgra, "raw", "BGRX")
+            else:
+                png = mss.tools.to_png(shot.rgb, shot.size)
+                return png, "image/png", True, 999.0
+
+        thumb = np.asarray(img.convert("L").resize((64, 36), PIL.Image.BILINEAR), dtype=np.int16)
+        now = time.monotonic()
+
+        if self._last_thumb is None:
+            diff_score = 255.0
+            changed = True
+        else:
+            diff_score = float(np.mean(np.abs(thumb - self._last_thumb)))
+            changed = diff_score >= self.diff_threshold
+
+        heartbeat_due = (now - self._last_sent_at) >= self.heartbeat_secs
+        if not (force or changed or heartbeat_due):
+            return None, "image/jpeg", False, diff_score
+
+        img.thumbnail((self.max_w, self.max_h), PIL.Image.BILINEAR)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=self.quality, optimize=False)
+
+        self._last_thumb = thumb
+        self._last_sent_at = now
+        return buf.getvalue(), "image/jpeg", changed, diff_score
+

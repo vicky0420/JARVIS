@@ -88,7 +88,7 @@ from memory.memory_manager import (
 # Only tools that are tied to live-session state stay inline in this file
 # (screen_process, close_camera, save_memory, manage_monitor, shutdown_jarvis,
 # system_status).
-from actions.screen_processor  import _capture_camera, _capture_screen
+from actions.screen_processor  import _capture_camera, _capture_screen, ScreenStreamWatcher
 from actions.system_monitor    import SystemMonitor, get_system_status
 from actions.proactive         import ProactiveEngine
 from actions.background_monitor import (
@@ -101,6 +101,7 @@ from memory.config_manager     import (
     get_wake_word_enabled, save_wake_word_enabled,    get_input_device, get_output_device,
 )
 from core                     import gemini as _gemini
+from quota_guard              import quota_guard
 from core.plugin_loader        import discover_plugins
 from core                      import undo as undo_stack
 from core                      import confirm as confirm_gate
@@ -117,14 +118,14 @@ from core.wake_word            import (
 # again (wake-word mode only).
 WAKE_SLEEP_TIMEOUT = 120.0   # seconds (2 minutes)
 
+from core.paths import app_dir as _jarvis_app_dir, data_path as _jarvis_data_path, resource_path as _jarvis_resource_path
+
 def get_base_dir():
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).resolve().parent
+    return _jarvis_app_dir()
 
 BASE_DIR        = get_base_dir()
-API_CONFIG_PATH = BASE_DIR / "config" / "api_keys.json"
-PROMPT_PATH     = BASE_DIR / "core" / "prompt.txt"
+API_CONFIG_PATH = _jarvis_data_path("config", "api_keys.json")
+PROMPT_PATH     = _jarvis_resource_path("core", "prompt.txt")
 # The conversation's model. A NAME, not a decision: the ladder lives in
 # core/gemini.py and this is only whichever rung is currently in use, kept here
 # as a module attribute because plugins read it (chat_takeover asks main for it
@@ -293,9 +294,10 @@ def _describe_limits(has_vision: bool, has_mic: bool) -> str:
     ]
     if has_vision:
         out.append(
-            "- Your sight is not continuous. You see nothing until you call a "
-            "vision tool, and then only that single frame at that moment — you "
-            "cannot watch, monitor or notice something changing on screen.")
+            "- Normally you only see a single frame when `screen_process` is called. "
+            "If the user asks you to watch, monitor, or follow their screen continuously, "
+            "call `live_screen(action='start')` to stream changing desktop frames live "
+            "(and `live_screen(action='stop')` when they tell you to stop).")
     else:
         out.append("- You have no sight at all in this build.")
     if has_mic:
@@ -319,6 +321,16 @@ def _render_prompt(template: str, values: dict) -> str:
 
 
 def _get_api_key() -> str:
+    from core.paths import user_config_path
+    p = user_config_path()
+    if p.exists():
+        data = json.loads(p.read_text(encoding="utf-8"))
+        k = str(data.get("gemini_api_key") or "").strip()
+        if k:
+            return k
+    env_k = os.environ.get("GEMINI_API_KEY", "").strip()
+    if env_k:
+        return env_k
     with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
         return json.load(f)["gemini_api_key"]
 
@@ -356,6 +368,29 @@ def _clean_transcript(text: str) -> str:
     text = re.sub(r"[\x00-\x08\x0b-\x1f]", "", text)
     return text.strip()
 
+from core.mobile_controller     import (
+    MOBILE_TOOL_DECLARATIONS, MOBILE_TOOL_NAMES, MobileController,
+)
+from memory_store import memory_store
+from mcp_manager import MCPPluginManager
+
+_EXTRA_TOOL_DECLARATIONS = [
+    {
+        "name": "start_focus_timer",
+        "description": (
+            "Start a live countdown or Pomodoro focus timer displayed inside the Dynamic Island "
+            "(e.g., 'Start a 25-minute focus timer')."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "label": {"type": "STRING", "description": "Short timer label (e.g., 'Focus', 'Break')."},
+                "minutes": {"type": "NUMBER", "description": "Duration in minutes."},
+                "seconds": {"type": "INTEGER", "description": "Optional duration in seconds (overrides minutes if set)."},
+            },
+        },
+    },
+]
 TOOL_DECLARATIONS = [
     {
         "name": "get_device_status",
@@ -369,17 +404,24 @@ TOOL_DECLARATIONS = [
     {
         "name": "phone_control",
         "description": (
-            "Query status or control the connected Android phone: "
+            "Query status or handle phone calls/alarms/location on the connected Android phone: "
             "status (get_status: battery/network/storage/RAM/ringer), ring/find (find_phone), flashlight, clipboard_set, open_url, "
             "media_control (play_pause/next/previous/stop/volume), set_volume (ring/media), send_notification, "
             "read notifications (get_notifications), reply to messages with confirmation (reply_notification), "
             "set Do Not Disturb or vibrate/silent/normal ringer (set_dnd_ringer), get GPS location (get_location), "
             "search contacts (find_contacts), call contacts (make_call — asks confirmation ONLY for new/unconfirmed contacts and remembers trusted contacts automatically; optional speakerphone=true), "
             "check live call status (get_call_status), pick up/answer an incoming call (answer_call), decline/reject an incoming call (decline_call), "
+            "NOTE: For opening phone apps use mobile_open_app, for reading the phone screen UI use mobile_get_screen_ui, "
+            "for tapping/typing/swiping use mobile_tap/mobile_type/mobile_swipe, for home/back/recents/lock use mobile_global_action, "
+            "and for brightness/flashlight/clipboard/media use mobile_hardware_control."
             "pick up a call and speak a message directly to the caller via the PC Bluetooth call bridge (answer_and_speak — requires VB-Cable + Phone Link/WhatsApp Desktop), "
             "speak a message into an active bridged call (speak_on_call), check PC call audio bridge readiness (call_bridge_status), toggle mic passthrough (call_mic_passthrough), "
             "hang up active/ringing call (end_call), mute/unmute an active call mic or silence an incoming call ringer (mute_call), "
-            "toggle speakerphone (set_speakerphone), and set alarms/timers (set_alarm)."
+            "toggle speakerphone (set_speakerphone), set alarms/timers (set_alarm), "
+            "send a PC screenshot (source='screenshot') or a PC file from the open File Explorer folder to the phone (send_file_to_phone), "
+            "capture a live screenshot of the PHONE screen right now and display it on the PC (capture_phone_screenshot), "
+            "grab an existing saved photo or screenshot from the phone gallery to PC (pull_phone_file), "
+            "and open or show the latest file received from the phone on PC or on the phone (open_received_file)."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -392,7 +434,8 @@ TOOL_DECLARATIONS = [
                         "reply_notification | set_dnd_ringer | get_location | find_contacts | "
                         "make_call | get_call_status | answer_call | answer_and_speak | speak_on_call | "
                         "call_bridge_status | call_mic_passthrough | decline_call | end_call | "
-                        "mute_call | set_speakerphone | set_alarm"
+                        "mute_call | set_speakerphone | set_alarm | send_file_to_phone | "
+                        "capture_phone_screenshot | pull_phone_file | open_received_file"
                     )
                 },
                 "state": {
@@ -490,6 +533,34 @@ TOOL_DECLARATIONS = [
                 "timer_seconds": {
                     "type": "INTEGER",
                     "description": "For set_alarm: countdown timer length in seconds instead of clock alarm."
+                },
+                "source": {
+                    "type": "STRING",
+                    "description": "For send_file_to_phone: 'screenshot' to capture and send current PC screen TO the phone, or 'auto' (default) to find a PC file. Never use send_file_to_phone when asked to screenshot the phone screen—use capture_phone_screenshot instead. For pull_phone_file: 'latest_photo' (default) or 'latest_screenshot'."
+                },
+                "folder": {
+                    "type": "STRING",
+                    "description": "For send_file_to_phone: optional PC folder path or name (e.g. 'Downloads', 'Desktop', 'Documents'). Leave empty to automatically check the active File Explorer window."
+                },
+                "filename": {
+                    "type": "STRING",
+                    "description": "For send_file_to_phone or open_received_file: target filename or hint (e.g. 'resume.pdf', 'the pdf', 'this file')."
+                },
+                "open_after": {
+                    "type": "BOOLEAN",
+                    "description": "For send_file_to_phone: true if the user asked to open or view the file on the phone immediately after sending."
+                },
+                "display_on_pc": {
+                    "type": "BOOLEAN",
+                    "description": "For capture_phone_screenshot (default true) or pull_phone_file: true to open and display the received image on the PC screen immediately."
+                },
+                "target": {
+                    "type": "STRING",
+                    "description": "For open_received_file: 'pc' (default, opens latest file received from phone in Downloads/JARVIS Received) or 'phone' (opens latest file sent to phone)."
+                },
+                "mode": {
+                    "type": "STRING",
+                    "description": "For open_received_file on PC: 'open' (default, opens/displays the file itself) or 'show_folder' (opens File Explorer highlighting the file)."
                 }
             },
             "required": ["action"]
@@ -514,13 +585,27 @@ TOOL_DECLARATIONS = [
         }
     },
     {
+        "name": "pc_lock",
+        "description": (
+            "Lock the Windows PC screen immediately. Call when the user says "
+            "'lock my PC', 'lock computer', or 'lock the screen'."
+        ),
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
+    {
+        "name": "pc_unlock",
+        "description": (
+            "Attempt to unlock the locked Windows PC using the stored Windows Credential Manager "
+            "credential and local unlock helper. Call when the user says 'unlock my PC' or 'unlock computer'."
+        ),
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
+    {
         "name": "screen_process",
         "description": (
-            "Captures the screen or webcam image and lets you analyze it. "
-            "MUST be called when user asks what is on screen, what you see, "
-            "look at camera, analyze my screen, etc. "
-            "You have NO visual ability without this tool. "
-            "After the image is captured it is sent directly to you — describe what you see and answer the user's question. "
+            "Captures one immediate screenshot or webcam image and lets you analyze it. "
+            "MUST be called when user asks what is on screen right now, look at camera, etc., "
+            "unless continuous Live Screen viewing is already streaming what they are asking about. "
             "When using camera: the live view stays open until user says close it or calls close_camera."
         ),
         "parameters": {
@@ -530,6 +615,30 @@ TOOL_DECLARATIONS = [
                 "text":  {"type": "STRING", "description": "The question or instruction about the captured image"}
             },
             "required": ["text"]
+        }
+    },
+    {
+        "name": "live_screen",
+        "description": (
+            "Turns continuous Live PC Screen Viewing on or off, or checks its status. "
+            "Use action='start' when the user says 'watch my screen', 'turn on live screen', "
+            "'keep an eye on my screen', or 'share screen'. Use action='stop' when they say "
+            "'stop watching my screen' or 'turn off live screen'. Optional watch_for lets you "
+            "watch for a specific event (e.g. 'download finishes or error appears')."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": "'start' | 'stop' | 'status'",
+                },
+                "watch_for": {
+                    "type": "STRING",
+                    "description": "Optional specific event to alert the user on while watching, e.g. 'build finishes or error pops up'.",
+                },
+            },
+            "required": ["action"]
         }
     },
     {
@@ -741,6 +850,13 @@ class JarvisLive:
         self._vision_close_pending = False   # True after vision injected; next turn_complete closes camera
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
+        self._phone_lens_active    = False   # Blocks PC screen_process webcam while analyzing phone Lens frame
+        self._live_screen_active   = False   # Continuous desktop screen-change streaming to Gemini Live
+        self._live_screen_goal     = ""      # Optional event description to alert on while watching
+        self._live_screen_watcher  = ScreenStreamWatcher()
+        self._live_screen_last_watch_check = 0.0
+        self._reply_seq            = 0       # Increments whenever a full non-empty reply completes
+        self._lens_reply_event: asyncio.Event | None = None
         self._interrupted          = False   # True while draining audio after user interrupt
         self._model_generating     = False   # True while model is actively streaming a turn
         # Transcript-driven mouth shapes for the avatar. Fed from the receive
@@ -770,8 +886,17 @@ class JarvisLive:
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
+        self.ui.on_mute_changed   = self._on_mute_changed
+        self.ui.on_clipboard_changed = self._on_pc_clipboard_changed
+        self._mcp_manager = MCPPluginManager(
+            status_fn=getattr(self.ui, "set_tool_status", None),
+            reserved_names={t["name"] for t in TOOL_DECLARATIONS} | set(MOBILE_TOOL_NAMES) | {"start_focus_timer"},
+        )
+        self.ui.mcp_get_status = self._mcp_manager.get_status_snapshot
+        self.ui.on_mcp_reload = self._reload_mcp_plugins
         self.ui.on_voice_change   = self._on_voice_change     # voice picker → rebuild session
         self.ui.on_audio_device_change = self._on_audio_device_change
+        self.ui.on_live_screen_toggle = self.set_live_screen
         self._reconnect_event: asyncio.Event | None = None
         self._reconnect_keep = True   # False → next rebuild drops the resumption handle
 
@@ -799,13 +924,16 @@ class JarvisLive:
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
+        self._user_turn_seq: int = 0               # increments whenever real user speech/text arrives
+        self._recent_tool_calls: dict[tuple[str, str], tuple[int, float, str]] = {}
+        self._turn_action_counts: dict[tuple[int, str], int] = {}
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
 
         self._enhanced_live = True  # proactive audio; auto-disabled if the server rejects it
         self._tuned_live    = True  # turn-taking / media / thinking knobs; same fallback
 
         _base_dir = Path(__file__).resolve().parent
-        _inline_names = {t["name"] for t in TOOL_DECLARATIONS}
+        _inline_names = {t["name"] for t in TOOL_DECLARATIONS} | set(MOBILE_TOOL_NAMES) | {"start_focus_timer"}
 
         # File-backed tools: every actions/*.py with a TOOL dict, discovered the
         # same way plugins are. Reserved names = the inline tools above, so an
@@ -854,6 +982,54 @@ class JarvisLive:
         self.ui.on_wake_manual   = self._ui_wake_manual   # () -> toggle awake/asleep
         self.ui.on_wake_install  = self._ui_wake_install  # () -> (ok, msg)
 
+        # Register persistent QuotaGuard alerts & UI sync
+        quota_guard.register_listeners(
+            on_warning=self._on_quota_warning,
+            on_pause=self._on_quota_pause,
+            on_update=self._on_quota_update,
+        )
+        try:
+            self.ui.update_quota(quota_guard.get_active_status(LIVE_MODEL))
+        except Exception:
+            pass
+
+    # ── QuotaGuard UI sync (indicator only — no voice or chat alerts) ────────
+
+    def _on_quota_update(self, status: dict) -> None:
+        try:
+            self.ui.update_quota(status)
+        except Exception:
+            pass
+
+    def _on_quota_warning(self, status: dict) -> None:
+        try:
+            self.ui.update_quota(status)
+        except Exception:
+            pass
+        if self._dashboard and self._loop:
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self._dashboard.broadcast_quota_status(status), self._loop
+                )
+            except Exception:
+                pass
+
+    def _on_quota_pause(self, status: dict) -> None:
+        try:
+            self.ui.update_quota(status)
+        except Exception:
+            pass
+        if self._dashboard and self._loop:
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self._dashboard.broadcast_quota_status(status), self._loop
+                )
+            except Exception:
+                pass
+
+    def _quota_blocked(self) -> bool:
+        return bool(quota_guard.check_before_request(LIVE_MODEL).get("paused"))
+
     # ── Wake word: state machine ─────────────────────────────────────────────
 
     def _wake_state(self) -> dict:
@@ -878,14 +1054,30 @@ class JarvisLive:
         """Called from the detector thread when 'Hey Jarvis' is heard."""
         self.wake(reason="wake word")
 
+    def _broadcast_awake_state(self) -> None:
+        if self._dashboard and self._loop:
+            st = "active" if self._awake else "sleeping"
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self._dashboard.broadcast({"type": "status", "state": st}),
+                    self._loop,
+                )
+            except Exception:
+                pass
+
     def wake(self, reason: str = "wake word") -> None:
         if self._awake:
             return
         self._awake = True
         self._last_user_speech = time.monotonic()   # start the auto-sleep clock now
+        if hasattr(self.ui, "set_tool_status"):
+            self.ui.set_tool_status("")
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
+            if hasattr(self.ui, "set_island_state"):
+                self.ui.set_island_state("LISTENING")
         self.ui.write_log(f"SYS: Awake — {reason}.")
+        self._broadcast_awake_state()
 
     def sleep(self, reason: str = "timeout") -> None:
         if not self._awake:
@@ -894,6 +1086,7 @@ class JarvisLive:
         self.set_speaking(False)
         self.ui.set_state("SLEEPING")
         self.ui.write_log(f"SYS: Sleeping — {reason}. Say 'Hey Jarvis' to wake me.")
+        self._broadcast_awake_state()
 
     async def _run_sleep_watch(self) -> None:
         """Auto-sleep after the configured silence window (wake-word mode only)."""
@@ -1039,6 +1232,9 @@ class JarvisLive:
         if self._wake_enabled and not self._awake:
             self.ui.write_log("SYS: I'm asleep — say 'Hey Jarvis' or tap WAKE NOW first.")
             return
+        if self._quota_blocked():
+            return
+        self._user_turn_seq += 1
         append_recent_turn("User", text)
         self._session_log.append(f"User: {text}")
         asyncio.run_coroutine_threadsafe(
@@ -1075,8 +1271,14 @@ class JarvisLive:
             self._out_level = 0.0
         if value:
             self.ui.set_state("SPEAKING")
+            if hasattr(self.ui, "set_island_state"):
+                self.ui.set_island_state("SPEAKING")
         elif not self.ui.muted:
             self.ui.set_state("LISTENING")
+            if hasattr(self.ui, "set_island_state"):
+                self.ui.set_island_state("IDLE")
+        elif hasattr(self.ui, "set_island_state"):
+            self.ui.set_island_state("IDLE")
 
     def set_push_to_talk(self, enabled: bool) -> str:
         """Turn hold-to-talk on or off. Returns the scope actually achieved."""
@@ -1105,8 +1307,52 @@ class JarvisLive:
             pass
         return scope
 
+    def _reload_mcp_plugins(self) -> list[dict]:
+        """Thread-safe runtime reload triggered by the Dashboard 'Reload Skills' button."""
+        if not self._loop:
+            return self._mcp_manager.get_status_snapshot()
+        try:
+            fut = asyncio.run_coroutine_threadsafe(self._mcp_manager.reload_plugins(), self._loop)
+            return fut.result(timeout=25.0)
+        except Exception as e:
+            print(f"[MCP] Reload error: {e}")
+            return self._mcp_manager.get_status_snapshot()
+
+    def _on_mute_changed(self, muted: bool) -> None:
+        """Broadcast global JARVIS Mute state to Mobile dashboard clients."""
+        dash = getattr(self, "_dashboard", None)
+        if dash is not None:
+            dash.set_jarvis_muted(muted)
+            if self._loop:
+                try:
+                    asyncio.run_coroutine_threadsafe(
+                        dash.broadcast_ephemeral({"type": "mute_state", "muted": bool(muted)}),
+                        self._loop,
+                    )
+                except Exception:
+                    pass
+
+    def _on_pc_clipboard_changed(self, text: str, chash: str) -> None:
+        """Sync PC clipboard text to Mobile over Tailscale WebSocket."""
+        dash = getattr(self, "_dashboard", None)
+        if dash is not None and self._loop:
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    dash.broadcast_ephemeral({
+                        "type": "clipboard_sync",
+                        "text": text,
+                        "hash": chash,
+                        "source": "pc",
+                    }),
+                    self._loop,
+                )
+            except Exception:
+                pass
+
     def _on_ptt(self, held: bool) -> None:
         """Chord pressed or released — may arrive on the hotkey thread."""
+        if self.ui.muted and held:
+            return
         self._ptt_held = held
         if held:
             # Holding the key is also a way to wake it, so push-to-talk works
@@ -1115,6 +1361,10 @@ class JarvisLive:
                 self._awake = True
                 self._last_user_speech = time.monotonic()
         try:
+            if hasattr(self.ui, "set_island_ptt_held"):
+                self.ui.set_island_ptt_held(held)
+            if hasattr(self.ui, "set_island_state"):
+                self.ui.set_island_state("LISTENING" if held else "IDLE")
             self.ui.set_state("LISTENING" if held else "SLEEPING")
         except Exception:
             pass
@@ -1137,6 +1387,11 @@ class JarvisLive:
             if drained:
                 print(f"[JARVIS] ✋ Interrupted — {drained} audio chunks discarded")
         self.set_speaking(False)
+        # Ensure Dynamic Island immediately aborts listening and collapses to IDLE
+        if hasattr(self.ui, "set_island_ptt_held"):
+            self.ui.set_island_ptt_held(False)
+        if hasattr(self.ui, "set_island_state"):
+            self.ui.set_island_state("IDLE")
         # User is already speaking over us: open mic immediately instead of holding echo tail.
         self._tail_until = 0.0
         # The words we were about to mouth are never going to be spoken now.
@@ -1217,9 +1472,22 @@ class JarvisLive:
         # the host, the capability list from the registries that were just
         # discovered. Rename the assistant, add a plugin or move to another OS
         # and this follows without anyone editing a prompt.
-        _all_decls = (TOOL_DECLARATIONS
+        _raw_decls = (TOOL_DECLARATIONS
+                      + MOBILE_TOOL_DECLARATIONS
+                      + _EXTRA_TOOL_DECLARATIONS
                       + self._action_registry.get_tool_declarations()
-                      + self._plugin_registry.get_tool_declarations())
+                      + self._plugin_registry.get_tool_declarations()
+                      + self._mcp_manager.get_tool_declarations())
+        # Hard safety deduplication: Gemini Live rejects duplicate tool names with 1007
+        _all_decls = []
+        _seen_decl_names = set()
+        for _d in _raw_decls:
+            _dn = _d.get("name") if isinstance(_d, dict) else getattr(_d, "name", "")
+            if _dn and _dn in _seen_decl_names:
+                continue
+            if _dn:
+                _seen_decl_names.add(_dn)
+            _all_decls.append(_d)
         _names = {(d.get("name") if isinstance(d, dict) else getattr(d, "name", ""))
                   for d in _all_decls}
         sys_prompt = _render_prompt(sys_prompt, {
@@ -1235,6 +1503,12 @@ class JarvisLive:
         parts = [time_ctx, identity_ctx]
         if mem_str:
             parts.append(mem_str)
+        try:
+            _sql_mem = memory_store.build_context_block(max_facts=25)
+            if _sql_mem:
+                parts.append(_sql_mem)
+        except Exception:
+            pass
         parts.append(sys_prompt)
 
         cfg = dict(
@@ -1341,6 +1615,105 @@ class JarvisLive:
 
         print(f"[JARVIS] 🔧 {name}  {args}")
         self.ui.set_state("THINKING")
+        _tool_labels = {
+            "open_app": "Opening App…",
+            "web_search": "Searching Web…",
+            "youtube_video": "Opening YouTube…",
+            "browser_control": "Controlling Browser…",
+            "window_control": "Managing Windows…",
+            "computer_control": "Controlling PC…",
+            "computer_settings": "Adjusting Settings…",
+            "code_helper": "Running Code Bridge…",
+            "file_processor": "Processing File…",
+            "phone_control": "Linking Phone…",
+            "live_screen": "Viewing Screen…",
+            "pc_lock": "Locking PC…",
+            "pc_unlock": "Unlocking PC…",
+            "system_status": "Checking Telemetry…",
+        }
+        if hasattr(self.ui, "set_tool_status"):
+            self.ui.set_tool_status(_tool_labels.get(name, f"Running {name}…"))
+
+        # Anti-loop guard: block Gemini from repeatedly launching/searching the
+        # exact same target within the same user turn or cooldown window (e.g. if
+        # the user closed the app or browser window in between).
+        _LOOP_EXEMPT_TOOLS = {
+            "save_memory", "recall_memory", "forget_memory", "system_status",
+            "get_device_status", "undo", "enter_standby", "live_screen",
+            "mobile_get_screen_ui",
+        }
+        _SINGLE_SHOT_TOOLS = {
+            "open_app", "web_search", "youtube_video", "browser_control",
+        }
+        _canon_args = ""
+        _tool_key = None
+        if name not in _LOOP_EXEMPT_TOOLS:
+            # Skip cooldown on read-only phone status polls
+            _is_poll = (
+                name == "phone_control"
+                and str(args.get("action") or "").lower() in ("get_status", "get_call_status", "call_bridge_status")
+            )
+            # For multi-step UI click/scroll/type flows, allow fresh inputs unless strictly identical burst
+            _is_ui_step = (
+                name == "computer_control"
+                and str(args.get("action") or "").lower() in ("click", "double_click", "right_click", "scroll", "type", "press", "hotkey", "wait")
+            )
+            if not _is_poll and not _is_ui_step:
+                try:
+                    _norm = {
+                        k: (v.strip().lower() if isinstance(v, str) else v)
+                        for k, v in sorted(args.items())
+                    }
+                    _canon_args = json.dumps(_norm, sort_keys=True, ensure_ascii=False)
+                except Exception:
+                    _canon_args = str(sorted(args.items()))
+                _tool_key = (name, _canon_args)
+                _now_mono = time.monotonic()
+                _prev = self._recent_tool_calls.get(_tool_key)
+                _cooldown_s = 12.0 if name in _SINGLE_SHOT_TOOLS else 6.0
+                if _prev is not None:
+                    _prev_turn, _prev_ts, _prev_res = _prev
+                    _same_turn = (_prev_turn == self._user_turn_seq and name in _SINGLE_SHOT_TOOLS)
+                    if _same_turn or (_now_mono - _prev_ts) < _cooldown_s:
+                        print(f"[LoopGuard] 🛑 Blocked repeat call to {name} ({_now_mono - _prev_ts:.1f}s ago)")
+                        if not self.ui.muted:
+                            self.ui.set_state("LISTENING")
+                        if hasattr(self.ui, "set_island_state"):
+                            self.ui.set_island_state("IDLE")
+                        return types.FunctionResponse(
+                            id=fc.id,
+                            name=name,
+                            response={
+                                "result": (
+                                    f"[LOOP_GUARD] '{name}' with the same inputs already ran "
+                                    f"({_prev_res[:120]}). Do NOT retry, search again, or reopen it "
+                                    "unless the user explicitly asks again."
+                                )
+                            },
+                        )
+
+                if name in _SINGLE_SHOT_TOOLS:
+                    _cnt_key = (self._user_turn_seq, name)
+                    _cnt = self._turn_action_counts.get(_cnt_key, 0)
+                    if _cnt >= 4:
+                        print(f"[LoopGuard] 🛑 Turn cap reached for {name} (count={_cnt})")
+                        if not self.ui.muted:
+                            self.ui.set_state("LISTENING")
+                        if hasattr(self.ui, "set_island_state"):
+                            self.ui.set_island_state("IDLE")
+                        return types.FunctionResponse(
+                            id=fc.id,
+                            name=name,
+                            response={
+                                "result": (
+                                    f"[LOOP_GUARD] Too many repeated '{name}' attempts in this turn. "
+                                    "Stop retrying and wait for the user."
+                                )
+                            },
+                        )
+                    self._turn_action_counts[_cnt_key] = _cnt + 1
+                    if len(self._turn_action_counts) > 32:
+                        self._turn_action_counts.clear()
 
 
         if name == "save_memory":
@@ -1352,6 +1725,10 @@ class JarvisLive:
                     add_lesson(key, value)
                 else:
                     update_memory({category: {key: {"value": value}}})
+                try:
+                    memory_store.save_memory(category, key, value)
+                except Exception:
+                    pass
                 print(f"[Memory] 💾 save_memory: {category}/{key} = {value}")
             if not self.ui.muted:
                 self.ui.set_state("LISTENING")
@@ -1619,17 +1996,152 @@ class JarvisLive:
                                             f"Message delivered: \"{spoken_msg}\""
                                         )
 
+                    elif action == "send_file_to_phone":
+                        if not dashboard.device_status().get("android_app_connected"):
+                            result = "No Android JARVIS app is currently connected. Open JARVIS Mobile on your phone first."
+                        else:
+                            import tempfile
+                            from actions.phone_transfer import format_size, resolve_file_for_phone
+
+                            q_file = str(params.get("filename") or params.get("query") or "").strip()
+                            q_folder = str(params.get("folder") or "").strip()
+                            q_source = str(params.get("source") or "auto").strip().lower()
+                            open_after = bool(params.get("open_after") or False)
+                            staging_dir = Path(tempfile.gettempdir()) / "jarvis_phone_transfers"
+
+                            resolved = await asyncio.to_thread(
+                                resolve_file_for_phone,
+                                query=q_file,
+                                folder_hint=q_folder,
+                                source=q_source,
+                                transfers_dir=staging_dir,
+                            )
+                            if not resolved.get("ok"):
+                                result = str(resolved.get("error") or "Could not find the file to send.")
+                            else:
+                                transfer_id = dashboard.register_file_transfer(
+                                    resolved["path"], resolved["filename"]
+                                )
+                                req_payload = {
+                                    "transfer_id": transfer_id,
+                                    "filename": resolved["filename"],
+                                    "mime_type": resolved["mime_type"],
+                                    "size": resolved["size"],
+                                    "source_label": resolved["source_label"],
+                                    "open_after": open_after,
+                                }
+                                resp = await dashboard.send_phone_request(
+                                    "receive_file", req_payload, timeout=45.0
+                                )
+                                if resp.get("ok"):
+                                    size_str = format_size(int(resolved["size"]))
+                                    res_data = resp.get("result") or {}
+                                    saved_loc = res_data.get("saved_folder") or "JARVIS folder on phone"
+                                    self.ui.write_log(
+                                        f"SYS: Sent '{resolved['filename']}' ({size_str}) to phone ({saved_loc})"
+                                    )
+                                    result = (
+                                        f"Sent '{resolved['filename']}' ({size_str}, from {resolved['source_label']}) "
+                                        f"to your phone and saved it in {saved_loc}."
+                                    )
+                                else:
+                                    result = _format_phone_resp(resp)
+
+                    elif action == "capture_phone_screenshot":
+                        if not dashboard.device_status().get("android_app_connected"):
+                            result = "No Android JARVIS app is currently connected. Open JARVIS Mobile on your phone first."
+                        else:
+                            resp = await dashboard.send_phone_request(
+                                "capture_phone_screenshot", {}, timeout=30.0
+                            )
+                            if resp.get("ok"):
+                                res_data = resp.get("result") or {}
+                                saved_to = str(res_data.get("saved_to") or "").strip()
+                                fname = str(res_data.get("filename") or "phone screenshot").strip()
+                                show_pc = True if params.get("display_on_pc") is None else bool(params.get("display_on_pc"))
+                                if show_pc and saved_to:
+                                    from actions.phone_transfer import open_pc_file
+                                    open_res = await asyncio.to_thread(open_pc_file, Path(saved_to), False)
+                                    if open_res.get("ok"):
+                                        self.ui.write_log(f"SYS: Phone screen captured and opened on PC ({fname})")
+                                        result = (
+                                            f"Captured your phone screen, saved it as '{fname}' in "
+                                            "Downloads\\JARVIS Received, and opened it on your PC."
+                                        )
+                                    else:
+                                        result = (
+                                            f"Captured your phone screen and saved '{fname}' to "
+                                            f"Downloads\\JARVIS Received, but could not auto-open it: {open_res.get('error')}"
+                                        )
+                                else:
+                                    result = _format_phone_resp(resp)
+                            else:
+                                result = _format_phone_resp(resp)
+
+                    elif action == "pull_phone_file":
+                        if not dashboard.device_status().get("android_app_connected"):
+                            result = "No Android JARVIS app is currently connected. Open JARVIS Mobile on your phone first."
+                        else:
+                            kind = str(params.get("source") or params.get("query") or "latest_photo").strip()
+                            resp = await dashboard.send_phone_request(
+                                "upload_latest_media", {"kind": kind}, timeout=45.0
+                            )
+                            if resp.get("ok"):
+                                res_data = resp.get("result") or {}
+                                saved_to = str(res_data.get("saved_to") or "").strip()
+                                fname = str(res_data.get("filename") or "").strip()
+                                if bool(params.get("display_on_pc")) and saved_to:
+                                    from actions.phone_transfer import open_pc_file
+                                    await asyncio.to_thread(open_pc_file, Path(saved_to), False)
+                                    result = f"Retrieved '{fname}' from your phone and opened it on your PC."
+                                else:
+                                    result = _format_phone_resp(resp)
+                            else:
+                                result = _format_phone_resp(resp)
+
+                    elif action == "open_received_file":
+                        target = str(params.get("target") or "pc").strip().lower()
+                        q_file = str(params.get("filename") or params.get("query") or "").strip()
+                        mode = str(params.get("mode") or "open").strip().lower()
+                        if target == "phone":
+                            if not dashboard.device_status().get("android_app_connected"):
+                                result = "No Android JARVIS app is currently connected."
+                            else:
+                                resp = await dashboard.send_phone_request(
+                                    "open_last_received_file", {"filename": q_file}, timeout=8.0
+                                )
+                                result = _format_phone_resp(resp)
+                        else:
+                            from actions.phone_transfer import get_last_received_pc_file, open_pc_file
+                            target_path = await asyncio.to_thread(get_last_received_pc_file, q_file)
+                            if target_path is None:
+                                result = "No received file was found in Downloads\\JARVIS Received yet."
+                            else:
+                                reveal = mode in {"show_folder", "folder", "reveal", "locate"}
+                                open_res = await asyncio.to_thread(open_pc_file, target_path, reveal)
+                                if open_res.get("ok"):
+                                    if reveal:
+                                        result = f"Opened File Explorer highlighting '{target_path.name}' in Downloads\\JARVIS Received."
+                                    else:
+                                        result = f"Opened received file '{target_path.name}' on your PC."
+                                else:
+                                    result = str(open_res.get("error") or "Could not open received file.")
+
                     else:
                         req_timeout = 12.0 if action == "get_location" else 8.0
                         resp = await dashboard.send_phone_request(action, params, timeout=req_timeout)
                         result = _format_phone_resp(resp)
 
             elif name == "recall_memory":
-                # Local file search: no network, no second model. Kept out of
-                # the executor deliberately — it is a dictionary scan over a few
-                # hundred short strings, and a thread hop would cost more than
-                # the work itself.
-                result = search_memory(args.get("query", ""), limit=8)
+                q_str = args.get("query", "")
+                result = search_memory(q_str, limit=8)
+                try:
+                    sql_hits = memory_store.recall_memory(q_str, limit=10)
+                    if sql_hits:
+                        sql_txt = "\n".join(f"- [{r['category']}] {r['key']}: {r['value']}" for r in sql_hits)
+                        result = f"{result}\n{sql_txt}".strip()
+                except Exception:
+                    pass
 
             elif name == "forget_memory":
                 category = args.get("category", "notes")
@@ -1650,7 +2162,14 @@ class JarvisLive:
                 import time as _t_mod
                 _now = _t_mod.monotonic()
                 _cooldown = 4.0  # seconds — covers echo window after speaking ends
-                if self._vision_busy or (_now - self._vision_last_time) < _cooldown:
+                if self._phone_lens_active:
+                    print("[Vision] 🚫 Blocked PC webcam/screen tool during active Phone Lens turn")
+                    result = (
+                        "Do NOT open the PC webcam or capture the PC screen. "
+                        "The phone rear-camera image is ALREADY attached in the message — "
+                        "read and describe ONLY that attached phone image directly."
+                    )
+                elif self._vision_busy or (_now - self._vision_last_time) < _cooldown:
                     _wait = max(0, _cooldown - (_now - self._vision_last_time))
                     print(f"[Vision] ⏳ Cooldown active ({_wait:.1f}s remaining) — ignoring duplicate call")
                     result = "Vision is still processing the previous request. I will not call this again."
@@ -1686,9 +2205,47 @@ class JarvisLive:
                 self.ui.stop_camera_stream()
                 result = "Camera closed."
 
+            elif name == "live_screen":
+                act = str(args.get("action") or "status").strip().lower()
+                watch_for = str(args.get("watch_for") or "").strip()
+                if act in ("start", "on", "enable"):
+                    result = self.set_live_screen(True, goal=watch_for, source="tool")
+                    try:
+                        img_b, mime_t, _, _ = await loop.run_in_executor(
+                            None, lambda: self._live_screen_watcher.capture_if_changed(force=True)
+                        )
+                        if img_b and self.out_queue is not None and self.out_queue.qsize() < 150:
+                            self.out_queue.put_nowait({"data": img_b, "mime_type": mime_t})
+                    except Exception as e:
+                        print(f"[LiveScreen] Initial frame failed: {e}")
+                elif act in ("stop", "off", "disable"):
+                    result = self.set_live_screen(False, source="tool")
+                else:
+                    if self._live_screen_active:
+                        goal_txt = f" Watching for: {self._live_screen_goal}." if self._live_screen_goal else ""
+                        result = f"Live screen viewing is ON.{goal_txt}"
+                    else:
+                        result = "Live screen viewing is OFF."
+
             elif name == "system_status":
                 r = await loop.run_in_executor(None, get_system_status)
                 result = str(r)
+
+            elif name == "pc_lock":
+                from core.pc_state import lock_pc
+                res = await loop.run_in_executor(None, lock_pc)
+                dashboard = getattr(self, "_dashboard", None)
+                if dashboard is not None and isinstance(res.get("status"), dict):
+                    await dashboard.broadcast_ephemeral(res["status"])
+                result = str(res.get("message") or res.get("error") or "Done.")
+
+            elif name == "pc_unlock":
+                from core.pc_state import unlock_pc
+                res = await loop.run_in_executor(None, unlock_pc)
+                dashboard = getattr(self, "_dashboard", None)
+                if dashboard is not None and isinstance(res.get("status"), dict):
+                    await dashboard.broadcast_ephemeral(res["status"])
+                result = str(res.get("message") or res.get("error") or "Done.")
 
             elif name == "manage_monitor":
                 action = args.get("action", "").lower().strip()
@@ -1737,6 +2294,35 @@ class JarvisLive:
                     _label = f"{_mode.upper()} — {_query[:38]}" if _query else _mode.upper()
                     self.ui.show_content(_label, r)
 
+            elif name in MOBILE_TOOL_NAMES:
+                # Cap autonomous chained mobile tool steps at 10 per user request
+                _mc_key = (self._user_turn_seq, "__mobile_chain__")
+                _mc_cnt = self._turn_action_counts.get(_mc_key, 0)
+                if _mc_cnt >= 10:
+                    result = "[CHAIN_CAP] Reached 10 autonomous phone steps for this request. Summarize progress and ask the user how to continue."
+                else:
+                    self._turn_action_counts[_mc_key] = _mc_cnt + 1
+                    controller = MobileController(
+                        getattr(self, "_dashboard", None),
+                        status_fn=getattr(self.ui, "set_tool_status", None),
+                        approval_fn=getattr(self.ui, "request_user_approval", None),
+                    )
+                    result = await controller.execute_tool(name, args)
+
+            elif name == "start_focus_timer":
+                _lbl = str(args.get("label") or "Focus").strip()[:18]
+                if args.get("seconds") is not None:
+                    _secs = max(1, int(args["seconds"]))
+                else:
+                    _mins = float(args.get("minutes", 25))
+                    _secs = max(1, int(round(_mins * 60)))
+                if hasattr(self.ui, "start_island_timer"):
+                    self.ui.start_island_timer(_lbl, _secs)
+                result = f"Started '{_lbl}' timer for {_secs // 60}m {_secs % 60}s on the Dynamic Island."
+
+            elif self._mcp_manager.has_tool(name):
+                result = await self._mcp_manager.execute_tool(name, args)
+
             else:
                 if self._plugin_registry.has(name):
                     r = await loop.run_in_executor(
@@ -1752,8 +2338,21 @@ class JarvisLive:
             traceback.print_exc()
             self.speak_error(name, e)
 
+        if hasattr(self.ui, "set_tool_status"):
+            self.ui.set_tool_status("")
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
+        if hasattr(self.ui, "set_island_state") and not self._is_speaking:
+            self.ui.set_island_state("IDLE")
+
+        if _tool_key is not None:
+            self._recent_tool_calls[_tool_key] = (
+                self._user_turn_seq,
+                time.monotonic(),
+                str(result or ""),
+            )
+            if len(self._recent_tool_calls) > 64:
+                self._recent_tool_calls.clear()
 
         print(f"[JARVIS] 📤 {name} → {str(result)[:80]}")
 
@@ -1777,15 +2376,123 @@ class JarvisLive:
             msg = await self.out_queue.get()
             # Gemini 3.x Live rejects the old realtime_input.media_chunks field
             # (what `media=...` maps to) and closes the socket with a 1007. Send
-            # mic / phone PCM through the new `audio` field instead. Queue items
-            # are {"data": <bytes>, "mime_type": <str>} from _listen_audio and
-            # the phone relay.
-            await self.session.send_realtime_input(
-                audio=types.Blob(
-                    data=msg["data"],
-                    mime_type=msg.get("mime_type", "audio/pcm"),
+            # audio via `audio` and live screen frames via `video`.
+            mime = msg.get("mime_type", "audio/pcm")
+            if mime.startswith("image/"):
+                await self.session.send_realtime_input(
+                    video=types.Blob(data=msg["data"], mime_type=mime)
                 )
+            else:
+                await self.session.send_realtime_input(
+                    audio=types.Blob(data=msg["data"], mime_type=mime)
+                )
+
+    def set_live_screen(self, enable: bool, goal: str = "", source: str = "ui") -> str:
+        """Thread-safe toggle for continuous Live PC Screen Viewing."""
+        want = bool(enable)
+        self._live_screen_active = want
+        self._live_screen_goal = (goal or "").strip() if want else ""
+        self._live_screen_watcher.reset()
+        self._live_screen_last_watch_check = 0.0
+        try:
+            self.ui.set_live_screen(want)
+        except Exception:
+            pass
+        if want:
+            goal_note = f" (watching for: {self._live_screen_goal})" if self._live_screen_goal else ""
+            self.ui.write_log(f"SYS: Live screen viewing ON{goal_note}.")
+            return (
+                f"Live screen viewing is now ON{goal_note}. Changed desktop frames will stream "
+                "silently into your vision context — only answer when the user speaks or when "
+                "an explicit watch condition alerts you."
             )
+        self.ui.write_log("SYS: Live screen viewing OFF.")
+        return "Live screen viewing is now OFF."
+
+    @staticmethod
+    def _check_live_screen_goal(img_bytes: bytes, mime_type: str, goal: str) -> str:
+        from google.genai import types as gtypes
+        reply = _gemini.call(
+            contents=[
+                gtypes.Part.from_bytes(data=img_bytes, mime_type=mime_type),
+                (
+                    f"The user asked JARVIS to watch their PC screen for: {goal!r}.\n"
+                    "Look at the screenshot. Has that specific condition clearly occurred right now?\n"
+                    "Reply ONLY with:\n"
+                    "YES: <one short sentence stating what happened>\n"
+                    "or\n"
+                    "NO"
+                ),
+            ],
+            tier=_gemini.FAST,
+            timeout_ms=12000,
+        )
+        return (reply or "").strip()
+
+    async def _run_live_screen_stream(self) -> None:
+        """Stream changing desktop frames silently into Gemini Live when enabled."""
+        loop = asyncio.get_running_loop()
+        while True:
+            try:
+                await asyncio.sleep(1.3)
+                if (
+                    not self._live_screen_active
+                    or not self.session
+                    or not self._awake
+                    or self._phone_lens_active
+                    or self._vision_busy
+                ):
+                    continue
+                if self.out_queue is None or self.out_queue.qsize() >= 120:
+                    continue
+
+                img_b, mime_t, changed, diff_score = await loop.run_in_executor(
+                    None, self._live_screen_watcher.capture_if_changed
+                )
+                if not img_b:
+                    continue
+
+                try:
+                    self.out_queue.put_nowait({"data": img_b, "mime_type": mime_t})
+                except asyncio.QueueFull:
+                    continue
+
+                goal = self._live_screen_goal
+                now = time.monotonic()
+                if (
+                    goal
+                    and changed
+                    and diff_score >= 4.0
+                    and (now - self._live_screen_last_watch_check) >= 10.0
+                ):
+                    with self._speaking_lock:
+                        speaking = self._is_speaking
+                    if not speaking and not self._model_generating:
+                        self._live_screen_last_watch_check = now
+                        verdict = await loop.run_in_executor(
+                            None, self._check_live_screen_goal, img_b, mime_t, goal
+                        )
+                        if verdict.upper().startswith("YES:"):
+                            detail = verdict[4:].strip()
+                            self.ui.write_log(f"[Live Screen Watch Alert]: {detail}")
+                            if self.session:
+                                await self.session.send_client_content(
+                                    turns={
+                                        "role": "user",
+                                        "parts": [{
+                                            "text": (
+                                                f"[LIVE_SCREEN_ALERT] The screen event you were watching for "
+                                                f"({goal}) just occurred: {detail}. Briefly notify the user in one short sentence."
+                                            )
+                                        }],
+                                    },
+                                    turn_complete=True,
+                                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                print(f"[LiveScreen] Stream error: {e}")
+                await asyncio.sleep(2.0)
 
     async def _listen_audio(self):
         print("[JARVIS] 🎤 Mic started")
@@ -1796,6 +2503,13 @@ class JarvisLive:
 
         def callback(indata, frames, time_info, status):
             nonlocal _barge_hits
+            # ── Strict Global Mute ───────────────────────────────────────────
+            # When muted, completely suspend wake-word detection, VAD expansion,
+            # and all microphone streaming so background noise never triggers JARVIS.
+            if self.ui.muted:
+                _barge_hits = 0
+                _barge_buf.clear()
+                return
             # ── Wake-word gate ───────────────────────────────────────────────
             # While asleep, the mic audio NEVER goes to Gemini (nothing is
             # streamed, so JARVIS can't respond to speech not addressed to it and
@@ -1897,7 +2611,17 @@ class JarvisLive:
                 # the user's actual voice while listening. Purely cosmetic — any
                 # failure here must never disturb the mic.
                 try:
-                    self.ui.set_audio_level(_pcm_level(indata))
+                    lvl = _pcm_level(indata)
+                    self.ui.set_audio_level(lvl)
+                    # Wake-word / continuous-mode VAD trigger: pop out the Dynamic Island
+                    # only when real speech crosses the amplitude threshold. The Island's
+                    # silence timer auto-collapses back to IDLE ~1.35s after speech ends.
+                    if lvl >= 0.035 and not self._ptt_enabled and hasattr(self.ui, "set_island_state"):
+                        now_m = time.monotonic()
+                        if (now_m - getattr(self, "_last_island_vad_ts", 0.0)) > 0.35:
+                            self._last_island_vad_ts = now_m
+                            self._last_user_speech = now_m
+                            self.ui.set_island_state("LISTENING")
                 except Exception:
                     pass
 
@@ -1961,6 +2685,11 @@ class JarvisLive:
         """
         if not (self._pending_vision and self.session):
             return False
+        if self._quota_blocked():
+            self._pending_vision = None
+            self._vision_busy = False
+            self._vision_cam_active = False
+            return False
 
         import base64 as _b64
         img_b, mime_t, question, angle = self._pending_vision
@@ -1994,10 +2723,20 @@ class JarvisLive:
     async def _receive_audio(self):
         print("[JARVIS] 👂 Recv started")
         out_buf, in_buf = [], []
+        turn_prompt_toks = 0
+        turn_cand_toks = 0
 
         try:
             while True:
                 async for response in self.session.receive():
+                    um = getattr(response, "usage_metadata", None)
+                    if um is not None:
+                        pt = getattr(um, "prompt_token_count", None)
+                        ct = getattr(um, "response_token_count", None) or getattr(um, "candidates_token_count", None)
+                        if pt is not None:
+                            turn_prompt_toks = max(turn_prompt_toks, int(pt))
+                        if ct is not None:
+                            turn_cand_toks = max(turn_cand_toks, int(ct))
 
                     # ── Session resumption ───────────────────────────────────
                     # The server sends this periodically. `resumable` goes false
@@ -2063,6 +2802,22 @@ class JarvisLive:
                             self._model_generating = False
                             if self._turn_done_event:
                                 self._turn_done_event.set()
+                            if (
+                                hasattr(self.ui, "set_island_state")
+                                and not self._is_speaking
+                                and (not self.audio_in_queue or self.audio_in_queue.empty())
+                            ):
+                                self.ui.set_island_state("IDLE")
+                            try:
+                                quota_guard.record_call(
+                                    LIVE_MODEL,
+                                    prompt_token_count=turn_prompt_toks,
+                                    candidates_token_count=turn_cand_toks,
+                                )
+                            except Exception:
+                                pass
+                            turn_prompt_toks = 0
+                            turn_cand_toks = 0
 
                             # If this turn_complete ends an interrupted response, clear the
                             # flag and skip all further processing for that turn.
@@ -2074,6 +2829,7 @@ class JarvisLive:
 
                             full_in = " ".join(in_buf).strip()
                             if full_in:
+                                self._user_turn_seq += 1
                                 self._last_out_logged = ""   # new exchange
                                 self.ui.write_log(f"You: {full_in}")
                                 self._session_log.append(f"User: {full_in}")
@@ -2097,6 +2853,9 @@ class JarvisLive:
                             if full_out:
                                 self._last_out_logged = full_out
                                 self._last_jarvis_reply = full_out
+                                self._reply_seq += 1
+                                if self._lens_reply_event is not None:
+                                    self._lens_reply_event.set()
                                 self.ui.write_log(f"{self._asst_name}: {full_out}")
                                 self._session_log.append(f"{self._asst_name}: {full_out}")
                                 append_recent_turn(self._asst_name, full_out)
@@ -2619,6 +3378,15 @@ class JarvisLive:
         self.ui.write_log("SYS: Phone connected via Remote Dashboard.")
         self.ui.notify_phone_connected()
 
+    def _on_file_received_from_phone(self, filename: str, size: int, saved_path: str) -> None:
+        from actions.phone_transfer import format_size
+        sz = format_size(size)
+        self.ui.write_log(f"SYS: Received '{filename}' ({sz}) from phone -> {saved_path}")
+        try:
+            append_recent_turn("System", f"Received file from phone: {filename} ({sz}), saved to {saved_path}")
+        except Exception:
+            pass
+
     def _on_phone_call_event(self, data: dict) -> None:
         summary = str(data.get("summary") or "").strip()
         state = str(data.get("state") or "").lower()
@@ -2707,6 +3475,8 @@ class JarvisLive:
                         break
                     await asyncio.sleep(0.1)
                 if self.session:
+                    if self._quota_blocked():
+                        continue
                     # A remote command is deliberate control and the phone user
                     # has no desktop WAKE button — so it wakes JARVIS if asleep.
                     if self._wake_enabled and not self._awake:
@@ -2720,6 +3490,7 @@ class JarvisLive:
                         turn_complete=True,
                     )
                     self.ui.write_log(f"[Remote device]: {text}")
+                    self._user_turn_seq += 1
                     self._session_log.append(f"User: {text}")
                     append_recent_turn("User", text)
                     asyncio.create_task(self._maybe_learn_from_turn(text, self._last_jarvis_reply))
@@ -2730,6 +3501,154 @@ class JarvisLive:
             except Exception as e:
                 print(f"[Dashboard] Command error: {e}")
                 await asyncio.sleep(0.5)
+
+    # ── Phone Camera Lens vision pipeline ──────────────────────────────────
+
+    @staticmethod
+    def _analyze_lens_offline(img_bytes: bytes, mime_type: str, prompt: str, mode: str) -> str:
+        from google.genai import types as gtypes
+        reply = _gemini.call(
+            contents=[
+                gtypes.Part.from_bytes(data=img_bytes, mime_type=mime_type),
+                prompt,
+            ],
+            tier=_gemini.SMART,
+            timeout_ms=25000,
+        )
+        text = (getattr(reply, "text", None) or "").strip()
+        if not text:
+            raise RuntimeError("Gemini did not return an analysis for this image.")
+        return text
+
+    async def _process_lens_frames(self) -> None:
+        import base64 as _b64
+        while True:
+            try:
+                frame = await self._dashboard.next_lens_frame()
+                img_bytes: bytes = frame["bytes"]
+                mime_type: str = frame.get("mime_type") or "image/jpeg"
+                mode: str = frame.get("mode") or "snap"
+                frame_id: str = frame.get("frame_id") or ""
+                user_prompt: str = (frame.get("prompt") or "").strip()
+                client_ws = frame.get("client_ws")
+
+                await self._dashboard.send_lens_result(
+                    {"status": "analyzing", "mode": mode, "frame_id": frame_id},
+                    target_ws=client_ws,
+                )
+
+                if user_prompt:
+                    lens_instruction = user_prompt
+                elif mode == "stream":
+                    lens_instruction = (
+                        "Read or briefly explain any label, circuit part, handwritten note, or error text "
+                        "visible in this attached phone photo. Be concise."
+                    )
+                else:
+                    lens_instruction = (
+                        "Carefully examine this attached phone photo. Read any visible text, labels, "
+                        "circuit markings, handwritten notes, or error messages accurately, and explain it clearly."
+                    )
+
+                answer = ""
+                spoken = False
+
+                if self.session is not None and not self._quota_blocked():
+                    self._phone_lens_active = True
+                    try:
+                        if self._wake_enabled and not self._awake:
+                            self.wake(reason="phone lens")
+                        self._interrupted = False
+                        if self._lens_reply_event is None:
+                            self._lens_reply_event = asyncio.Event()
+                        lens_ev = self._lens_reply_event
+                        lens_ev.clear()
+                        start_seq = self._reply_seq
+
+                        b64 = _b64.b64encode(img_bytes).decode("ascii")
+                        self.ui.write_log(
+                            f"[Phone Lens ({mode})]: {len(img_bytes) // 1024} KB -> analyzing via Live session"
+                        )
+                        await self.session.send_client_content(
+                            turns={
+                                "role": "user",
+                                "parts": [
+                                    {"inline_data": {"mime_type": mime_type, "data": b64}},
+                                    {
+                                        "text": (
+                                            f"[IMAGE SOURCE: PHONE REAR CAMERA LENS ({mode.upper()}) — PHOTO ALREADY ATTACHED ABOVE. "
+                                            "Analyze ONLY this attached phone image directly. Do NOT call screen_process or the PC webcam.]\n\n"
+                                            f"{lens_instruction}"
+                                        )
+                                    },
+                                ],
+                            },
+                            turn_complete=True,
+                        )
+                        deadline = loop_time = asyncio.get_running_loop().time() + 22.0
+                        while self._reply_seq == start_seq:
+                            rem = deadline - asyncio.get_running_loop().time()
+                            if rem <= 0:
+                                break
+                            lens_ev.clear()
+                            if self._reply_seq > start_seq:
+                                break
+                            await asyncio.wait_for(lens_ev.wait(), timeout=rem)
+
+                        if self._reply_seq > start_seq:
+                            answer = (self._last_jarvis_reply or "").strip()
+                            if answer:
+                                spoken = True
+                    except Exception as live_exc:
+                        print(f"[Lens] Live session analysis fallback: {live_exc}")
+                        answer = ""
+                    finally:
+                        self._phone_lens_active = False
+
+                if not answer:
+                    answer = await asyncio.to_thread(
+                        self._analyze_lens_offline,
+                        img_bytes,
+                        mime_type,
+                        lens_instruction,
+                        mode,
+                    )
+                    spoken = False
+                    self.ui.write_log(f"{self._asst_name} (Lens): {answer}")
+                    self._last_jarvis_reply = answer
+                    append_recent_turn(self._asst_name, answer)
+                    await self._dashboard.broadcast({
+                        "type": "log",
+                        "speaker": "jarvis",
+                        "text": answer,
+                        "ts": datetime.now().isoformat(),
+                    })
+
+                await self._dashboard.send_lens_result(
+                    {
+                        "status": "done",
+                        "text": answer,
+                        "spoken": spoken,
+                        "mode": mode,
+                        "frame_id": frame_id,
+                    },
+                    target_ws=client_ws,
+                )
+            except Exception as exc:
+                print(f"[Lens] Error: {exc}")
+                try:
+                    await self._dashboard.send_lens_result(
+                        {
+                            "status": "error",
+                            "error": str(exc),
+                            "mode": frame.get("mode", "snap") if "frame" in locals() else "snap",
+                            "frame_id": frame.get("frame_id", "") if "frame" in locals() else "",
+                        },
+                        target_ws=frame.get("client_ws") if "frame" in locals() else None,
+                    )
+                except Exception:
+                    pass
+                await asyncio.sleep(0.2)
 
     # ── main loop ───────────────────────────────────────────────────────────
 
@@ -2762,11 +3681,25 @@ class JarvisLive:
             from dashboard.server import DashboardServer
             self._dashboard = DashboardServer()
             self._dashboard.set_connect_callback(self._on_phone_connected)
+            self._dashboard.set_mute_callback(lambda m: self.ui.set_muted(bool(m)))
+            self._dashboard.set_clipboard_callback(lambda t, h: self.ui.set_clipboard_from_remote(t, h))
+            try:
+                from screen_bridge import screen_bridge as _sb
+                _dash_ref = self._dashboard
+                _loop_ref = self._loop
+                def _sb_send(payload: dict) -> None:
+                    if _loop_ref is not None:
+                        asyncio.run_coroutine_threadsafe(_dash_ref.broadcast_ephemeral(payload), _loop_ref)
+                _sb.bind_sender(_sb_send)
+            except Exception:
+                pass
             self._dashboard.set_call_event_callback(self._on_phone_call_event)
+            self._dashboard.set_file_received_callback(self._on_file_received_from_phone)
             self.ui.set_mobile_status_provider(self._dashboard.device_status)
             asyncio.create_task(self._dashboard.serve())
             # Runs for the whole lifetime, not just inside an active session
             asyncio.create_task(self._process_dashboard_commands())
+            asyncio.create_task(self._process_lens_frames())
         except Exception as e:
             print(f"[Dashboard] Disabled: {e}")
             self._dashboard = None
@@ -2775,12 +3708,22 @@ class JarvisLive:
             try:
                 print("[JARVIS] Connecting...")
                 self.ui.set_state("THINKING")
+                if not getattr(self, "_mcp_started", False):
+                    self._mcp_started = True
+                    try:
+                        await self._mcp_manager.start()
+                        _snap = self._mcp_manager.get_status_snapshot()
+                        if _snap:
+                            print(f"[MCP] Loaded {len(_snap)} skill server(s): {[s['name'] + ':' + s['status'] for s in _snap]}")
+                    except Exception as _me:
+                        print(f"[MCP] Startup error: {_me}")
                 # Pick the rung to open the conversation on. A model resting
                 # off a quota limit is skipped; the name is published back to
                 # LIVE_MODEL so plugins follow whatever is actually in use.
                 global LIVE_MODEL
                 LIVE_MODEL = _gemini.live_model()
                 live_model = LIVE_MODEL
+                quota_guard.set_active_model(live_model)
                 print(f"[JARVIS] Live model: {live_model}")
 
                 _resumed_with = self._resume_handle is not None
@@ -2829,17 +3772,25 @@ class JarvisLive:
                     else:
                         self._awake = True
                         self.ui.set_state("LISTENING")
+                        if hasattr(self.ui, "set_island_state"):
+                            self.ui.set_island_state("IDLE")
                         self.ui.write_log("SYS: JARVIS online.")
 
                     if self._dashboard:
-                        await self._dashboard.broadcast({"type": "status", "state": "active"})
+                        await self._dashboard.broadcast({
+                            "type": "status",
+                            "state": "active" if self._awake else "sleeping",
+                        })
 
+                    self._live_screen_watcher.reset()
+                    self.ui.set_live_screen(self._live_screen_active)
                     self._reconnect_event.clear()  # ignore requests from before this session
                     tg.create_task(self._watch_reconnect())
                     tg.create_task(self._send_realtime())
                     tg.create_task(self._listen_audio())
                     tg.create_task(self._receive_audio())
                     tg.create_task(self._play_audio())
+                    tg.create_task(self._run_live_screen_stream())
                     tg.create_task(self._run_system_monitor())
                     tg.create_task(self._run_background_monitor())
                     tg.create_task(self._run_proactive_mode())
@@ -2945,12 +3896,14 @@ class JarvisLive:
                     continue
 
                 # Invalid API key — stop hammering the API, prompt re-configuration
-                if "API key not valid" in err_str or "1007" in err_str:
+                if "API key not valid" in err_str:
                     self.ui.write_log("ERR: API key invalid — please re-enter your key.")
                     self.ui.set_state("SLEEPING")
                     self.ui.prompt_reconfig()
                     while not self.ui._win._ready:
                         await asyncio.sleep(1)
+                elif "1007" in err_str:
+                    self.ui.write_log(f"ERR: Session argument error (1007) — {err_str[:140]}")
                     print("[JARVIS] New API key saved — reconnecting...")
                     _conn_backoff = 3
                     continue
@@ -2985,7 +3938,34 @@ class JarvisLive:
             print(f"[JARVIS] Reconnecting in {delay}s...")
             await asyncio.sleep(delay)
 
+_SINGLE_INSTANCE_MUTEX = None
+
+
+def _acquire_single_instance() -> bool:
+    """Ensure only one J.A.R.V.I.S desktop instance runs at a time on Windows."""
+    global _SINGLE_INSTANCE_MUTEX
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        u32 = ctypes.windll.user32
+        ERROR_ALREADY_EXISTS = 183
+        _SINGLE_INSTANCE_MUTEX = k32.CreateMutexW(None, False, "Local\\JARVIS_Desktop_SingleInstance_Mutex")
+        if k32.GetLastError() == ERROR_ALREADY_EXISTS:
+            hwnd = u32.FindWindowW(None, "J.A.R.V.I.S")
+            if hwnd:
+                u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                u32.SetForegroundWindow(hwnd)
+            return False
+    except Exception:
+        pass
+    return True
+
+
 def main():
+    if not _acquire_single_instance():
+        return
     ui = JarvisUI("face.png")
 
     def runner():

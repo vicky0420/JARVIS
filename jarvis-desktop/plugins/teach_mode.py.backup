@@ -1,0 +1,131 @@
+"""
+JARVIS Teach Mode
+Manages reusable workflows in the local Skill Library.
+"""
+
+PLUGIN = {
+    "name": "teach_mode",
+    "description": (
+        "Manage JARVIS Teach Mode workflows. Use action='save' to save a "
+        "workflow, 'list' to list saved workflows, 'view' to inspect a "
+        "workflow, or 'delete' to delete one. This version manages workflow "
+        "definitions; browser recording and execution will be added later."
+    ),
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "action": {
+                "type": "STRING",
+                "description": "Operation: save, list, view, or delete."
+            },
+            "name": {
+                "type": "STRING",
+                "description": "Name of the workflow."
+            },
+            "description": {
+                "type": "STRING",
+                "description": "Short explanation of what the workflow does."
+            },
+            "steps_json": {
+                "type": "STRING",
+                "description": (
+                    "For save: a JSON array describing the workflow steps. "
+                    "Example: [{\"action\":\"go_to\","
+                    "\"url\":\"https://example.com\"}]"
+                )
+            }
+        },
+        "required": ["action"]
+    }
+}
+
+
+def run(parameters: dict, player=None, session_memory=None) -> str:
+    import json
+    import sys
+    from pathlib import Path
+
+    action = str(parameters.get("action", "")).strip().lower()
+    name = str(parameters.get("name", "")).strip()
+    description = str(parameters.get("description", "")).strip()
+
+    project_root = Path(__file__).resolve().parent.parent
+    skills_dir = project_root / "skills"
+
+    # Import the manager from this JARVIS project.
+    if str(project_root) not in sys.path:
+        sys.path.insert(0, str(project_root))
+
+    try:
+        from skills.skill_manager import (
+            save_skill,
+            load_skill,
+            list_skills,
+            delete_skill,
+        )
+
+        if action == "save":
+            if not name:
+                return "Please provide a name for the workflow."
+
+            steps_text = str(parameters.get("steps_json", "[]")).strip()
+
+            try:
+                steps = json.loads(steps_text)
+            except json.JSONDecodeError as exc:
+                return f"The steps_json value is not valid JSON: {exc}"
+
+            if not isinstance(steps, list):
+                return "steps_json must contain a JSON array."
+
+            save_skill(name, description, steps)
+            return (
+                f"Workflow '{name}' saved as a draft in the local Skill "
+                "Library. It has not been executed."
+            )
+
+        if action == "list":
+            skills = list_skills()
+
+            if not skills:
+                return "Your Skill Library is empty."
+
+            lines = ["Saved JARVIS workflows:"]
+            for skill in skills:
+                lines.append(
+                    f"- {skill['name']} | "
+                    f"Status: {skill['status']} | "
+                    f"Steps: {skill['step_count']} | "
+                    f"{skill['description']}"
+                )
+
+            return "\n".join(lines)
+
+        if action == "view":
+            if not name:
+                return "Please provide the workflow name."
+
+            skill = load_skill(name)
+            return (
+                f"Workflow: {skill.get('name', name)}\n"
+                f"Description: {skill.get('description', '')}\n"
+                f"Status: {skill.get('status', 'draft')}\n"
+                f"Steps:\n"
+                f"{json.dumps(skill.get('steps', []), indent=2)}"
+            )
+
+        if action == "delete":
+            if not name:
+                return "Please provide the workflow name."
+
+            if delete_skill(name):
+                return f"Workflow '{name}' deleted from the Skill Library."
+
+            return f"No saved workflow named '{name}' was found."
+
+        return "Unknown action. Choose save, list, view, or delete."
+
+    except FileNotFoundError as exc:
+        return str(exc)
+    except Exception as exc:
+        return f"Teach Mode encountered an error: {exc}"

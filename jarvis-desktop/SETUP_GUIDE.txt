@@ -1,0 +1,92 @@
+============================================================
+               J.A.R.V.I.S — NEW USER SETUP GUIDE
+============================================================
+
+Welcome to J.A.R.V.I.S (Desktop + Mobile)! Follow these steps
+to install and pair both apps on your Windows PC and Android phone.
+
+
+------------------------------------------------------------
+1. WINDOWS PC SETUP (J.A.R.V.I.S-Setup.exe)
+------------------------------------------------------------
+1. Download and run: J.A.R.V.I.S-Setup.exe
+2. If Windows SmartScreen warns you (unsigned indie app),
+   click "More info" -> "Run anyway".
+3. Complete the installer wizard. Shortcuts will be added to
+   your Desktop and Start Menu.
+4. Launch "J.A.R.V.I.S" from your Desktop shortcut.
+5. Sign in with your Email & Password (or click "Need an
+   account? Create one").
+6. On first boot, enter your free Gemini API key from:
+   https://aistudio.google.com/apikey
+   Then click "INITIALISE SYSTEMS".
+7. Your data (API key, memory DB, quota log) is stored safely in:
+   %LOCALAPPDATA%\J.A.R.V.I.S\
+
+
+------------------------------------------------------------
+2. ANDROID PHONE SETUP (J.A.R.V.I.S Mobile.apk)
+------------------------------------------------------------
+1. Copy or download the APK onto your Android phone.
+2. Tap the APK to install.
+   * NOTE (Google Play Protect): Because J.A.R.V.I.S Mobile
+     includes optional remote-control & notification features,
+     Google Play Protect may block sideloading from File Manager.
+     To install:
+       a) Open Google Play Store -> Profile icon -> Play Protect
+          -> Gear icon -> temporarily turn OFF "Scan apps with
+          Play Protect".
+       b) Install the APK.
+       c) You may turn Play Protect back ON afterward.
+     (Alternatively, install via USB with:
+      adb install -r "J.A.R.V.I.S Mobile.apk")
+
+
+------------------------------------------------------------
+3. CONNECTING PHONE TO PC (SAME WI-FI OR ANYWHERE VIA TAILSCALE)
+------------------------------------------------------------
+Option A — Same Wi-Fi / LAN:
+  - Both PC and phone simply need to be on the same Wi-Fi network.
+
+Option B — Anywhere over Mobile Data (Recommended):
+  - Install free Tailscale on both PC and Android phone:
+    https://tailscale.com/download
+  - Sign in to the same Tailscale account on both devices and
+    turn Tailscale ON.
+
+Pairing Steps:
+  1. On Windows J.A.R.V.I.S, click the Mobile Link / Remote
+     button to generate a QR code and 1-time pairing key.
+  2. On J.A.R.V.I.S Mobile, open Settings (gear icon) ->
+     Device Pairing.
+  3. Tap "SCAN PAIRING QR CODE" and point your camera at the
+     PC's QR code.
+     (Or enter the Server Address & Pairing Key manually.)
+  4. Once connected, status turns green ("CONNECTED") and your
+     PC Node card updates live.
+
+
+------------------------------------------------------------
+4. OPTIONAL MOBILE PERMISSIONS (FOR FULL REMOTE CONTROL)
+------------------------------------------------------------
+Open J.A.R.V.I.S Mobile -> Settings to enable only what you use:
+  - Camera: For Lens Mode (point at text/objects for AI help).
+  - Microphone: For voice commands from your phone.
+  - Notifications: For reading/replying to alerts via voice.
+  - Accessibility Service: For hands-free tap/scroll/app control.
+
+
+------------------------------------------------------------
+5. TROUBLESHOOTING
+------------------------------------------------------------
+- PC can't connect from phone:
+  * Check Windows Firewall allows port 8000 (TCP).
+  * Confirm Tailscale is ON on both devices if off Wi-Fi.
+- Forgot account / want to switch user:
+  * Click the profile badge in the top-right header of the
+    Windows dashboard -> Sign Out.
+- Reinstalling or updating:
+  * Just run the newest J.A.R.V.I.S-Setup.exe. Your saved
+    settings and memory in %LOCALAPPDATA%\J.A.R.V.I.S\ are kept.
+
+============================================================

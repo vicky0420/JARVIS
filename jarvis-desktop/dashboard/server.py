@@ -39,8 +39,10 @@ try:
 except Exception:
     pass
 
-BASE_DIR    = Path(__file__).resolve().parent.parent
-STATIC_DIR  = Path(__file__).parent / "static"
+from core.paths import app_dir, resource_path
+
+BASE_DIR    = app_dir()
+STATIC_DIR  = resource_path("dashboard", "static")
 PORT        = 8000
 MAX_UPLOAD_MB = 500
 
@@ -120,11 +122,13 @@ def _ensure_network_access(port: int) -> None:
         prog_rule  = "JARVIS Dashboard Python"
         py_exe     = sys.executable
 
+        _cnw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+
         def _netsh_rule_exists(name: str) -> bool:
             try:
                 r = subprocess.run(
                     ["netsh", "advfirewall", "firewall", "show", "rule", f"name={name}"],
-                    capture_output=True, text=True, timeout=5,
+                    capture_output=True, text=True, timeout=5, **_cnw,
                 )
                 return r.returncode == 0 and "No rules match" not in r.stdout
             except Exception:
@@ -137,7 +141,7 @@ def _ensure_network_access(port: int) -> None:
                      "(Get-NetConnectionProfile | "
                      "Where-Object {$_.NetworkCategory -eq 'Public'} | "
                      "Measure-Object).Count"],
-                    capture_output=True, text=True, timeout=6,
+                    capture_output=True, text=True, timeout=6, **_cnw,
                 )
                 return r.stdout.strip() not in ("", "0")
             except Exception:
@@ -187,7 +191,7 @@ def _ensure_network_access(port: int) -> None:
         # ── Try running directly (succeeds when already admin) ────────────────
         try:
             r = subprocess.run(
-                [bat_path], capture_output=True, timeout=8, shell=True
+                [bat_path], capture_output=True, timeout=8, shell=True, **_cnw,
             )
             if r.returncode == 0:
                 print(f"[Dashboard] Firewall configured for port {port}.")
@@ -475,6 +479,15 @@ class DashboardServer:
         self._wake_callback               = None
         self._connect_callback            = None
         self._call_event_callback         = None
+        self._file_received_callback      = None
+        self._mute_callback               = None
+        self._clipboard_callback          = None
+        self._jarvis_muted                = False
+        self._file_transfers: dict[str, dict] = {}
+        self._jarvis_awake_state: str     = "active"
+        self._lens_latest_frame: dict | None  = None
+        self._lens_frame_event: asyncio.Event | None = None
+        self._lens_dropped_frames: int    = 0
         self._pending_keys: dict[str, float] = {}
         # Persistent paired-device registry. Raw device tokens are never written
         # to disk; only SHA-256(token) and the session key are stored.
@@ -603,6 +616,20 @@ class DashboardServer:
         "end_call",
         "mute_call",
         "set_speakerphone",
+        "receive_file",
+        "upload_latest_media",
+        "capture_phone_screenshot",
+        "open_last_received_file",
+        "get_ui_tree",
+        "tap",
+        "click_text",
+        "swipe",
+        "type_text",
+        "global_action",
+        "open_app",
+        "set_flashlight",
+        "set_brightness",
+        "clipboard_sync",
     })
 
     def device_status(self) -> dict:
@@ -667,6 +694,69 @@ class DashboardServer:
     def set_call_event_callback(self, fn) -> None:
         self._call_event_callback = fn
 
+    def set_file_received_callback(self, fn) -> None:
+        self._file_received_callback = fn
+
+    def set_mute_callback(self, fn) -> None:
+        self._mute_callback = fn
+
+    def set_clipboard_callback(self, fn) -> None:
+        self._clipboard_callback = fn
+
+    def set_jarvis_muted(self, muted: bool) -> None:
+        self._jarvis_muted = bool(muted)
+
+    def _ensure_lens_event(self) -> asyncio.Event:
+        if self._lens_frame_event is None:
+            self._lens_frame_event = asyncio.Event()
+        return self._lens_frame_event
+
+    def enqueue_lens_frame(self, frame: dict) -> int:
+        """Keep only the latest unconsumed phone camera frame, dropping older queued ones."""
+        dropped = 1 if self._lens_latest_frame is not None else 0
+        if dropped:
+            self._lens_dropped_frames += 1
+        self._lens_latest_frame = frame
+        self._ensure_lens_event().set()
+        return dropped
+
+    async def next_lens_frame(self) -> dict:
+        ev = self._ensure_lens_event()
+        while True:
+            await ev.wait()
+            ev.clear()
+            frame = self._lens_latest_frame
+            if frame is not None:
+                self._lens_latest_frame = None
+                return frame
+
+    async def send_lens_result(self, payload: dict, target_ws: WebSocket | None = None) -> None:
+        msg = {"type": "lens_result", **payload}
+        if target_ws is not None and target_ws in self._clients:
+            try:
+                await target_ws.send_json(msg)
+                return
+            except Exception:
+                pass
+        await self.broadcast_ephemeral(msg)
+
+    def register_file_transfer(
+        self, file_path: Path, filename: str | None = None, ttl_secs: float = 900.0
+    ) -> str:
+        """Stage a local PC file behind a short-lived transfer ID for phone download."""
+        now = time.time()
+        self._file_transfers = {
+            k: v for k, v in self._file_transfers.items() if v.get("expires_at", 0) > now
+        }
+        p = Path(file_path)
+        transfer_id = uuid.uuid4().hex[:16]
+        self._file_transfers[transfer_id] = {
+            "path": p,
+            "filename": filename or p.name,
+            "expires_at": now + ttl_secs,
+        }
+        return transfer_id
+
     def get_phone_call_state(self) -> dict:
         return dict(self._phone_call_state)
 
@@ -716,10 +806,7 @@ class DashboardServer:
 
     # ── broadcast ────────────────────────────────────────────────────────
 
-    async def broadcast(self, msg: dict) -> None:
-        self._history.append(msg)
-        if len(self._history) > 300:
-            self._history = self._history[-300:]
+    async def _send_to_clients(self, msg: dict) -> None:
         dead: set[WebSocket] = set()
         for ws in list(self._clients):
             try:
@@ -727,6 +814,73 @@ class DashboardServer:
             except Exception:
                 dead.add(ws)
         self._clients -= dead
+
+    async def broadcast(self, msg: dict) -> None:
+        if isinstance(msg, dict) and msg.get("type") == "status":
+            if msg.get("state") in ("active", "sleeping"):
+                self._jarvis_awake_state = msg["state"]
+            if "quota" not in msg:
+                try:
+                    from quota_guard import quota_guard
+                    msg = {**msg, "quota": quota_guard.get_active_status()}
+                except Exception:
+                    pass
+        self._history.append(msg)
+        if len(self._history) > 300:
+            self._history = self._history[-300:]
+        await self._send_to_clients(msg)
+
+    async def broadcast_ephemeral(self, msg: dict) -> None:
+        """Send live telemetry without polluting chat replay history."""
+        if not self._clients:
+            return
+        await self._send_to_clients(msg)
+
+    async def _pump_pc_telemetry(self) -> None:
+        """Stream PC CPU, GPU, RAM, and temperature every 3s while clients are connected."""
+        loop = asyncio.get_running_loop()
+        while True:
+            await asyncio.sleep(3.0)
+            if not self._clients:
+                continue
+            try:
+                from actions.system_monitor import get_hud_telemetry
+                snap = await loop.run_in_executor(None, get_hud_telemetry)
+                await self.broadcast_ephemeral({"type": "pc_telemetry", **snap})
+            except Exception:
+                pass
+
+    async def _pump_pc_status(self) -> None:
+        """Broadcast live PC online + lock/unlock heartbeat every 5s to connected clients."""
+        loop = asyncio.get_running_loop()
+        while True:
+            await asyncio.sleep(5.0)
+            if not self._clients:
+                continue
+            try:
+                from core.pc_state import get_pc_status
+                from quota_guard import quota_guard
+                status = await loop.run_in_executor(None, get_pc_status)
+                status["quota"] = await loop.run_in_executor(None, quota_guard.get_active_status)
+                await self.broadcast_ephemeral(status)
+            except Exception:
+                pass
+
+    async def broadcast_quota_status(self, quota_status: dict | None = None) -> None:
+        """Broadcast live pc_status + quota snapshot immediately on warning/pause."""
+        if not self._clients:
+            return
+        try:
+            from core.pc_state import get_pc_status
+            from quota_guard import quota_guard
+            loop = asyncio.get_running_loop()
+            status = await loop.run_in_executor(None, get_pc_status)
+            status["quota"] = quota_status if quota_status is not None else await loop.run_in_executor(
+                None, quota_guard.get_active_status
+            )
+            await self.broadcast_ephemeral(status)
+        except Exception:
+            pass
 
     # ── FastAPI app ───────────────────────────────────────────────────────
 
@@ -892,6 +1046,14 @@ class DashboardServer:
                 self._wake_callback()
             return JSONResponse({"ok": True})
 
+        @app.get("/api/system-status")
+        async def system_status_ep(req: Request):
+            if not _auth(req):
+                return JSONResponse({"error": "Unauthorized"}, status_code=401)
+            from actions.system_monitor import get_hud_telemetry
+            snap = await asyncio.get_running_loop().run_in_executor(None, get_hud_telemetry)
+            return JSONResponse({"ok": True, **snap})
+
         # ── Phone mic real-time audio → Gemini Live ──────────────────────────
 
         @app.websocket("/ws/phone-audio")
@@ -980,13 +1142,26 @@ class DashboardServer:
                         pass
                     return JSONResponse({"error": str(exc)}, status_code=500)
 
+                saved_copy = self._uploads_dir
+                try:
+                    from actions.phone_transfer import save_copy_to_downloads
+                    saved_copy = save_copy_to_downloads(dest, dest.name)
+                except Exception:
+                    saved_copy = dest
+
+                if self._file_received_callback:
+                    try:
+                        self._file_received_callback(dest.name, size, str(saved_copy))
+                    except Exception:
+                        pass
+
                 asyncio.create_task(self.broadcast({
                     "type": "file_received",
                     "name": dest.name,
                     "size": size,
-                    "saved_to": str(self._uploads_dir),
+                    "saved_to": str(saved_copy),
                 }))
-                return JSONResponse({"ok": True, "name": dest.name, "size": size})
+                return JSONResponse({"ok": True, "name": dest.name, "size": size, "saved_to": str(saved_copy)})
         else:
             @app.post("/api/upload")
             async def upload_unavailable(req: Request):
@@ -1023,6 +1198,50 @@ class DashboardServer:
                 return JSONResponse({"error": "Not found"}, status_code=404)
             return FileResponse(str(path), filename=safe)
 
+        @app.get("/api/transfer/{transfer_id}")
+        async def download_staged_transfer(transfer_id: str, request: Request, token: str = ""):
+            auth = request.headers.get("authorization", "")
+            tok = auth[7:].strip() if auth.lower().startswith("bearer ") else token.strip()
+            if not tok or tok not in self._tokens:
+                return JSONResponse({"error": "Unauthorized"}, status_code=401)
+            entry = self._file_transfers.get(transfer_id)
+            if not entry or time.time() > entry.get("expires_at", 0):
+                self._file_transfers.pop(transfer_id, None)
+                return JSONResponse({"error": "Transfer expired or not found"}, status_code=404)
+            path = Path(entry["path"])
+            if not path.exists() or not path.is_file():
+                return JSONResponse({"error": "File no longer exists on PC"}, status_code=404)
+            return FileResponse(str(path), filename=str(entry.get("filename") or path.name))
+
+        @app.post("/internal/screen/{op}")
+        async def _internal_screen_op(op: str, request: Request):
+            client_host = (request.client.host if request.client else "") or ""
+            if client_host not in ("127.0.0.1", "::1", "localhost"):
+                return JSONResponse({"ok": False, "error": "Localhost only"}, status_code=403)
+            from screen_bridge import screen_bridge
+            body = {}
+            try:
+                body = await request.json()
+            except Exception:
+                pass
+            if op == "open_mobile":
+                msg = screen_bridge.open_mobile_viewer()
+            elif op == "close_mobile":
+                msg = screen_bridge.close_mobile_viewer()
+            elif op == "start_pc":
+                msg = screen_bridge.start_pc_stream()
+            elif op == "stop_pc":
+                msg = screen_bridge.stop_pc_stream()
+            elif op == "mobile_interact":
+                msg = screen_bridge.send_mobile_input(body if isinstance(body, dict) else {})
+            elif op == "particle_open":
+                msg = screen_bridge.trigger_external_particle("open", body if isinstance(body, dict) else {})
+            elif op == "particle_close":
+                msg = screen_bridge.trigger_external_particle("close", body if isinstance(body, dict) else {})
+            else:
+                return JSONResponse({"ok": False, "error": f"Unknown op: {op}"}, status_code=404)
+            return JSONResponse({"ok": True, "message": msg})
+
         @app.websocket("/ws")
         async def ws_ep(websocket: WebSocket, token: str = ""):
             tok = token.strip()
@@ -1041,9 +1260,87 @@ class DashboardServer:
                 except Exception:
                     break
             try:
+                from actions.system_monitor import get_hud_telemetry
+                snap = await asyncio.get_running_loop().run_in_executor(None, get_hud_telemetry)
+                await websocket.send_json({"type": "pc_telemetry", **snap})
+            except Exception:
+                pass
+            try:
+                from core.pc_state import get_pc_status
+                from quota_guard import quota_guard
+                loop = asyncio.get_running_loop()
+                pc_st = await loop.run_in_executor(None, get_pc_status)
+                q_st = await loop.run_in_executor(None, quota_guard.get_active_status)
+                pc_st["quota"] = q_st
+                await websocket.send_json(pc_st)
+                await websocket.send_json({"type": "status", "state": self._jarvis_awake_state, "quota": q_st, "muted": self._jarvis_muted})
+                await websocket.send_json({"type": "mute_state", "muted": self._jarvis_muted})
+            except Exception:
+                pass
+            try:
                 while True:
                     data = await websocket.receive_json()
                     msg_type = data.get("type")
+                    direct_cmd = str(data.get("command") or "").strip().lower()
+                    if msg_type == "mobile_screen_frame":
+                        from screen_bridge import screen_bridge
+                        screen_bridge.display_mobile_frame(str(data.get("data") or ""))
+                        continue
+                    if msg_type == "pc_input":
+                        from screen_bridge import execute_pc_input
+                        loop = asyncio.get_running_loop()
+                        await loop.run_in_executor(None, execute_pc_input, data)
+                        continue
+                    if direct_cmd == "start_pc_stream":
+                        from screen_bridge import screen_bridge
+                        screen_bridge.start_pc_stream()
+                        continue
+                    if direct_cmd == "stop_pc_stream":
+                        from screen_bridge import screen_bridge
+                        screen_bridge.stop_pc_stream()
+                        continue
+                    if direct_cmd == "clipboard_sync" and data.get("source") == "mobile":
+                        txt = str(data.get("text") or "")
+                        chash = str(data.get("hash") or "")
+                        if txt and self._clipboard_callback:
+                            try:
+                                self._clipboard_callback(txt, chash)
+                            except Exception:
+                                pass
+                        continue
+                    if direct_cmd in ("jarvis_mute", "jarvis_toggle_mute"):
+                        new_muted = (not self._jarvis_muted) if direct_cmd == "jarvis_toggle_mute" else bool(data.get("muted"))
+                        self._jarvis_muted = new_muted
+                        if self._mute_callback:
+                            try:
+                                self._mute_callback(new_muted)
+                            except Exception:
+                                pass
+                        await self.broadcast_ephemeral({"type": "mute_state", "muted": new_muted})
+                        continue
+                    if direct_cmd in ("pc_lock", "pc_unlock"):
+                        from core.pc_state import lock_pc, unlock_pc
+                        loop = asyncio.get_running_loop()
+                        res = await loop.run_in_executor(
+                            None, lock_pc if direct_cmd == "pc_lock" else unlock_pc
+                        )
+                        updated_status = res.get("status")
+                        if isinstance(updated_status, dict):
+                            try:
+                                from quota_guard import quota_guard
+                                updated_status = {**updated_status, "quota": quota_guard.get_active_status()}
+                            except Exception:
+                                pass
+                            await self.broadcast_ephemeral(updated_status)
+                        try:
+                            await websocket.send_json({
+                                "type": "pc_command_result",
+                                "command": direct_cmd,
+                                **res,
+                            })
+                        except Exception:
+                            pass
+                        continue
                     if msg_type == "client_hello":
                         if data.get("client") == "android_app" and websocket not in self._android_clients:
                             self._android_clients.append(websocket)
@@ -1060,6 +1357,40 @@ class DashboardServer:
                                     self._call_event_callback(dict(data))
                                 except Exception:
                                     pass
+                    elif msg_type == "lens_frame":
+                        b64_data = str(data.get("data") or "").strip()
+                        frame_id = str(data.get("frame_id") or "")
+                        mode = str(data.get("mode") or "snap").strip().lower()
+                        if not b64_data:
+                            await self.send_lens_result(
+                                {"status": "error", "error": "Empty camera frame received.", "mode": mode, "frame_id": frame_id},
+                                target_ws=websocket,
+                            )
+                            continue
+                        try:
+                            import base64 as _b64
+                            img_bytes = _b64.b64decode(b64_data, validate=False)
+                        except Exception:
+                            await self.send_lens_result(
+                                {"status": "error", "error": "Invalid image encoding.", "mode": mode, "frame_id": frame_id},
+                                target_ws=websocket,
+                            )
+                            continue
+                        if not img_bytes or len(img_bytes) > 8 * 1024 * 1024:
+                            await self.send_lens_result(
+                                {"status": "error", "error": "Frame missing or exceeds 8 MB limit.", "mode": mode, "frame_id": frame_id},
+                                target_ws=websocket,
+                            )
+                            continue
+                        self.enqueue_lens_frame({
+                            "bytes": img_bytes,
+                            "mime_type": str(data.get("mime_type") or "image/jpeg"),
+                            "mode": mode,
+                            "prompt": str(data.get("prompt") or "").strip(),
+                            "frame_id": frame_id,
+                            "client_ws": websocket,
+                            "received_at": time.time(),
+                        })
                     elif msg_type == "command":
                         enc = data.get("enc", "")
                         t   = self._decrypt(tok, enc) if enc else (data.get("text") or "").strip()
@@ -1117,6 +1448,8 @@ class DashboardServer:
         ssl_cert = BASE_DIR / "config" / "certs" / "jarvis.crt"
 
         asyncio.create_task(self._pump_phone_out_audio())
+        asyncio.create_task(self._pump_pc_telemetry())
+        asyncio.create_task(self._pump_pc_status())
 
         if use_ssl:
             asyncio.create_task(self._serve_alias())

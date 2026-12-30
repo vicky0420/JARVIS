@@ -8,6 +8,8 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -22,6 +24,7 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.MediaScannerConnection
 import android.media.RingtoneManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -39,6 +42,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.telecom.TelecomManager
 import android.telephony.PhoneStateListener
@@ -47,11 +51,24 @@ import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import android.util.Log
 import android.view.KeyEvent
+import android.webkit.MimeTypeMap
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.jarvis.mobile.MainActivity
+import com.jarvis.mobile.auth.SecureStorage
+import com.jarvis.mobile.network.DevSslSocketFactory
+import com.jarvis.mobile.network.JarvisApi
+import com.jarvis.mobile.service.JarvisAccessibilityService
 import com.jarvis.mobile.service.JarvisNotificationListener
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -70,7 +87,12 @@ import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
-class PhoneActionHandler(private val context: Context) {
+class PhoneActionHandler(
+    private val context: Context,
+    private val secureStorage: SecureStorage? = null,
+    private val api: JarvisApi? = null,
+    private val onRefreshSession: (suspend () -> Boolean)? = null
+) {
 
     companion object {
         private const val ALERT_CHANNEL_ID = "jarvis_alerts"
@@ -79,6 +101,7 @@ class PhoneActionHandler(private val context: Context) {
         private const val FIND_PHONE_TIMEOUT_MS = 45_000L
         private const val URL_NOTIFICATION_BASE_ID = 4200
         private const val ALERT_NOTIFICATION_BASE_ID = 4300
+        private const val FILE_NOTIFICATION_BASE_ID = 4400
 
         val ALLOWED_ACTIONS = setOf(
             "get_status",
@@ -101,7 +124,21 @@ class PhoneActionHandler(private val context: Context) {
             "end_call",
             "mute_call",
             "set_speakerphone",
-            "set_alarm"
+            "set_alarm",
+            "receive_file",
+            "upload_latest_media",
+            "capture_phone_screenshot",
+            "open_last_received_file",
+            "get_ui_tree",
+            "tap",
+            "click_text",
+            "swipe",
+            "type_text",
+            "global_action",
+            "open_app",
+            "set_flashlight",
+            "set_brightness",
+            "clipboard_sync"
         )
     }
 
@@ -119,6 +156,9 @@ class PhoneActionHandler(private val context: Context) {
     private val findLock = Any()
 
     @Volatile var onPhoneEvent: ((JSONObject) -> Unit)? = null
+    @Volatile private var lastReceivedUri: Uri? = null
+    @Volatile private var lastReceivedMime: String = "*/*"
+    @Volatile private var lastReceivedName: String = ""
     @Volatile private var callMonitorRegistered = false
     @Volatile private var phoneStateReceiverRegistered = false
     @Volatile private var lastCallState = "idle"
@@ -607,6 +647,20 @@ class PhoneActionHandler(private val context: Context) {
                 "mute_call" -> handleMuteCall(requestId, params)
                 "set_speakerphone" -> handleSetSpeakerphone(requestId, params)
                 "set_alarm" -> handleSetAlarm(requestId, params)
+                "receive_file" -> handleReceiveFile(requestId, params)
+                "upload_latest_media" -> handleUploadLatestMedia(requestId, params)
+                "capture_phone_screenshot" -> handleCapturePhoneScreenshot(requestId)
+                "open_last_received_file" -> handleOpenLastReceivedFile(requestId, params)
+                "get_ui_tree" -> handleGetUiTree(requestId, params)
+                "tap" -> handleTap(requestId, params)
+                "click_text" -> handleClickText(requestId, params)
+                "swipe" -> handleSwipe(requestId, params)
+                "type_text" -> handleTypeText(requestId, params)
+                "global_action" -> handleGlobalAction(requestId, params)
+                "open_app" -> handleOpenApp(requestId, params)
+                "set_flashlight" -> handleFlashlight(requestId, params)
+                "set_brightness" -> handleSetBrightness(requestId, params)
+                "clipboard_sync" -> handleClipboardSync(requestId, params)
                 else -> buildResponse(requestId, ok = false, error = "Unsupported phone action: $action")
             }
         } catch (e: SecurityException) {
@@ -1341,6 +1395,16 @@ class PhoneActionHandler(private val context: Context) {
     }
 
     private suspend fun fetchBestLocation(lm: LocationManager): Location? {
+        val hasFine = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return null
+
         val providers = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 add(LocationManager.FUSED_PROVIDER)
@@ -1369,6 +1433,8 @@ class PhoneActionHandler(private val context: Context) {
                             ) { location ->
                                 if (cont.isActive) cont.resume(location)
                             }
+                        } catch (_: SecurityException) {
+                            if (cont.isActive) cont.resume(null)
                         } catch (_: Exception) {
                             if (cont.isActive) cont.resume(null)
                         }
@@ -1385,6 +1451,7 @@ class PhoneActionHandler(private val context: Context) {
                 if (bestLast == null || candidate.time > bestLast.time) {
                     bestLast = candidate
                 }
+            } catch (_: SecurityException) {
             } catch (_: Exception) {
             }
         }
@@ -1946,14 +2013,9 @@ class PhoneActionHandler(private val context: Context) {
                 )
             }
 
-            var silencedByTelecom = false
-            try {
-                val telecom = appContext.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
-                @Suppress("DEPRECATION")
-                telecom?.silenceRinger()
-                silencedByTelecom = true
-            } catch (_: Exception) {
-            }
+            // TelecomManager.silenceRinger() requires system-only MODIFY_PHONE_STATE;
+            // rely on AudioManager STREAM_RING muting below for non-system apps.
+            val silencedByTelecom = false
 
             var silencedByRingStream = false
             try {
@@ -2190,6 +2252,422 @@ class PhoneActionHandler(private val context: Context) {
         )
     }
 
+    private suspend fun handleReceiveFile(requestId: String, params: JSONObject): String = withContext(Dispatchers.IO) {
+        val storage = secureStorage
+            ?: return@withContext buildResponse(requestId, ok = false, error = "Phone storage configuration is unavailable.")
+        val transferId = params.optString("transfer_id", "").trim()
+        val rawName = params.optString("filename", "jarvis_file").trim().ifBlank { "jarvis_file" }
+        val mimeHint = params.optString("mime_type", "application/octet-stream").trim()
+        val openAfter = params.optBoolean("open_after", false)
+        if (transferId.isBlank()) {
+            return@withContext buildResponse(requestId, ok = false, error = "Missing transfer_id.")
+        }
+
+        val safeName = rawName.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+        val ext = safeName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val guessedMime = mimeHint.takeIf { it.contains("/") && it != "application/octet-stream" }
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: "application/octet-stream"
+        val isImage = guessedMime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif")
+
+        val baseUrl = storage.serverUrl.trimEnd('/')
+        if (baseUrl.isBlank()) {
+            return@withContext buildResponse(requestId, ok = false, error = "Server URL is not configured on phone.")
+        }
+
+        val client = DevSslSocketFactory.applyDevTrustAllIfAllowed(
+            OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(120, TimeUnit.SECONDS)
+                .writeTimeout(60, TimeUnit.SECONDS),
+            allowSelfSigned = storage.allowSelfSignedCertificates,
+            context = appContext
+        ).build()
+
+        suspend fun fetchOnce(): okhttp3.Response {
+            val req = Request.Builder()
+                .url("$baseUrl/api/transfer/$transferId")
+                .apply {
+                    storage.sessionToken?.let { header("Authorization", "Bearer $it") }
+                }
+                .get()
+                .build()
+            return client.newCall(req).execute()
+        }
+
+        var response = fetchOnce()
+        if (response.code == 401 && onRefreshSession != null) {
+            response.close()
+            if (onRefreshSession.invoke()) {
+                response = fetchOnce()
+            } else {
+                return@withContext buildResponse(requestId, ok = false, error = "Phone session expired during file download.")
+            }
+        }
+
+        response.use { resp ->
+            if (!resp.isSuccessful) {
+                return@withContext buildResponse(
+                    requestId,
+                    ok = false,
+                    error = "Failed to download '$safeName' from PC (HTTP ${resp.code})."
+                )
+            }
+            val body = resp.body
+                ?: return@withContext buildResponse(requestId, ok = false, error = "Empty file response from PC.")
+
+            var savedContentUri: Uri? = null
+            val savedFolder = if (isImage) "Pictures/JARVIS" else "Downloads/JARVIS"
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = appContext.contentResolver
+                val collection = if (isImage) {
+                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                } else {
+                    MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                }
+                val relPath = if (isImage) {
+                    "${Environment.DIRECTORY_PICTURES}/JARVIS"
+                } else {
+                    "${Environment.DIRECTORY_DOWNLOADS}/JARVIS"
+                }
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, guessedMime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val itemUri = resolver.insert(collection, values)
+                    ?: return@withContext buildResponse(requestId, ok = false, error = "Could not create file in $savedFolder.")
+                try {
+                    resolver.openOutputStream(itemUri)?.use { out ->
+                        body.byteStream().use { inp ->
+                            inp.copyTo(out)
+                        }
+                    } ?: throw IllegalStateException("Output stream null")
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }
+                    resolver.update(itemUri, doneValues, null, null)
+                    savedContentUri = itemUri
+                } catch (e: Exception) {
+                    try {
+                        resolver.delete(itemUri, null, null)
+                    } catch (_: Exception) {
+                    }
+                    return@withContext buildResponse(
+                        requestId,
+                        ok = false,
+                        error = "Failed saving '$safeName': ${e.localizedMessage ?: "write error"}"
+                    )
+                }
+            } else {
+                val baseDir = Environment.getExternalStoragePublicDirectory(
+                    if (isImage) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_DOWNLOADS
+                )
+                val jarvisDir = File(baseDir, "JARVIS").apply { mkdirs() }
+                val destFile = File(jarvisDir, safeName)
+                FileOutputStream(destFile).use { out ->
+                    body.byteStream().use { inp ->
+                        inp.copyTo(out)
+                    }
+                }
+                MediaScannerConnection.scanFile(
+                    appContext,
+                    arrayOf(destFile.absolutePath),
+                    arrayOf(guessedMime),
+                    null
+                )
+            }
+
+            val viewIntent = if (savedContentUri != null) {
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(savedContentUri, guessedMime)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                Intent(appContext, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+            }
+
+            val notifId = FILE_NOTIFICATION_BASE_ID + ((System.currentTimeMillis() and 0xFF).toInt())
+            if (savedContentUri != null) {
+                lastReceivedUri = savedContentUri
+                lastReceivedMime = guessedMime
+                lastReceivedName = safeName
+            }
+            postSimpleNotification(
+                id = notifId,
+                title = "JARVIS received a file",
+                body = "Saved $safeName to $savedFolder (tap to open)",
+                tapIntent = viewIntent
+            )
+
+            var openedNow = false
+            if (openAfter && savedContentUri != null) {
+                try {
+                    appContext.startActivity(viewIntent)
+                    openedNow = true
+                } catch (_: Exception) {
+                }
+            }
+
+            val resultJson = JSONObject().apply {
+                put("filename", safeName)
+                put("saved_folder", savedFolder)
+                put("mime_type", guessedMime)
+                put("opened_immediately", openedNow)
+                if (savedContentUri != null) put("uri", savedContentUri.toString())
+            }
+            buildResponse(
+                requestId = requestId,
+                ok = true,
+                result = resultJson,
+                message = "Saved '$safeName' to $savedFolder on your phone."
+            )
+        }
+    }
+
+    private suspend fun handleUploadLatestMedia(requestId: String, params: JSONObject): String = withContext(Dispatchers.IO) {
+        val uploader = api
+            ?: return@withContext buildResponse(requestId, ok = false, error = "Upload API is unavailable on phone.")
+
+        val neededPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        val granted = ContextCompat.checkSelfPermission(appContext, neededPerm) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            return@withContext buildResponse(
+                requestId,
+                ok = false,
+                error = "Photo access permission is needed on your phone. Allow Photos & Videos permission for JARVIS in Settings, or use the paperclip button in the app."
+            )
+        }
+
+        val kind = params.optString("kind", "latest_photo").trim().lowercase(Locale.ROOT)
+        val wantScreenshot = kind.contains("screenshot")
+
+        val projection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+            MediaStore.Images.Media.DATE_MODIFIED
+        )
+
+        var targetUri: Uri? = null
+        var targetName = ""
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val sortOrder = "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
+
+        appContext.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+            val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            val nameIdx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+            val bucketIdx = cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+
+            var firstUri: Uri? = null
+            var firstName = ""
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idIdx)
+                val uri = ContentUris.withAppendedId(collection, id)
+                val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else "image_$id.jpg"
+                val bucket = if (bucketIdx >= 0) cursor.getString(bucketIdx).orEmpty() else ""
+
+                if (firstUri == null) {
+                    firstUri = uri
+                    firstName = name
+                }
+                if (wantScreenshot) {
+                    val isShot = bucket.contains("screenshot", ignoreCase = true) ||
+                        name.contains("screenshot", ignoreCase = true)
+                    if (isShot) {
+                        targetUri = uri
+                        targetName = name
+                        break
+                    }
+                } else {
+                    targetUri = uri
+                    targetName = name
+                    break
+                }
+            }
+            if (targetUri == null && firstUri != null) {
+                targetUri = firstUri
+                targetName = firstName
+            }
+        }
+
+        val chosenUri = targetUri
+            ?: return@withContext buildResponse(requestId, ok = false, error = "No photos or screenshots found on your phone.")
+
+        val uploadRes = uploader.uploadUriToPc(
+            contentResolver = appContext.contentResolver,
+            uri = chosenUri,
+            filenameHint = targetName,
+            onRefreshSession = onRefreshSession
+        )
+
+        uploadRes.fold(
+            onSuccess = { uploaded ->
+                val resultJson = JSONObject().apply {
+                    put("filename", uploaded.name)
+                    put("size", uploaded.size)
+                    put("saved_to", uploaded.savedTo)
+                }
+                buildResponse(
+                    requestId = requestId,
+                    ok = true,
+                    result = resultJson,
+                    message = "Sent '${uploaded.name}' from your phone to PC (saved in Downloads/JARVIS Received)."
+                )
+            },
+            onFailure = { err ->
+                buildResponse(
+                    requestId = requestId,
+                    ok = false,
+                    error = err.localizedMessage ?: "Failed uploading photo from phone."
+                )
+            }
+        )
+    }
+
+    private suspend fun handleCapturePhoneScreenshot(requestId: String): String = withContext(Dispatchers.IO) {
+        val uploader = api
+            ?: return@withContext buildResponse(requestId, ok = false, error = "Upload API is unavailable on phone.")
+
+        val shotRes = JarvisAccessibilityService.captureScreenJpegBytes(appContext)
+        val jpegBytes = shotRes.getOrElse { err ->
+            return@withContext buildResponse(
+                requestId = requestId,
+                ok = false,
+                error = err.message ?: "Phone Screen Capture is not enabled yet. Enable 'JARVIS Screen Capture' in Settings -> Phone Screen Capture."
+            )
+        }
+
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val filename = "Phone_Screenshot_$stamp.jpg"
+        val uploadRes = uploader.uploadBytesToPc(
+            bytes = jpegBytes,
+            filename = filename,
+            mimeType = "image/jpeg",
+            onRefreshSession = onRefreshSession
+        )
+
+        uploadRes.fold(
+            onSuccess = { uploaded ->
+                val resultJson = JSONObject().apply {
+                    put("filename", uploaded.name)
+                    put("size", uploaded.size)
+                    put("saved_to", uploaded.savedTo)
+                }
+                buildResponse(
+                    requestId = requestId,
+                    ok = true,
+                    result = resultJson,
+                    message = "Captured your phone screen and sent '${uploaded.name}' to your PC."
+                )
+            },
+            onFailure = { err ->
+                buildResponse(
+                    requestId = requestId,
+                    ok = false,
+                    error = err.localizedMessage ?: "Failed sending phone screenshot to PC."
+                )
+            }
+        )
+    }
+
+    private suspend fun handleOpenLastReceivedFile(requestId: String, params: JSONObject): String = withContext(Dispatchers.IO) {
+        val hint = params.optString("filename", "").trim().lowercase(Locale.ROOT)
+        var targetUri: Uri? = if (hint.isBlank() || lastReceivedName.lowercase(Locale.ROOT).contains(hint)) {
+            lastReceivedUri
+        } else {
+            null
+        }
+        var targetMime = lastReceivedMime
+        var targetName = lastReceivedName
+
+        if (targetUri == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val collections = listOf(
+                MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to "application/octet-stream",
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to "image/*"
+            )
+            var bestMod = -1L
+            val proj = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.MediaColumns.RELATIVE_PATH
+            )
+            for ((col, fallbackMime) in collections) {
+                try {
+                    appContext.contentResolver.query(
+                        col,
+                        proj,
+                        "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                        arrayOf("%JARVIS%"),
+                        "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                    )?.use { cursor ->
+                        val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                        val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                        val mimeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                        val modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                        while (cursor.moveToNext()) {
+                            val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                            if (hint.isNotBlank() && !name.lowercase(Locale.ROOT).contains(hint)) continue
+                            val mod = if (modIdx >= 0) cursor.getLong(modIdx) else 0L
+                            if (mod >= bestMod) {
+                                bestMod = mod
+                                targetUri = ContentUris.withAppendedId(col, cursor.getLong(idIdx))
+                                targetName = name
+                                targetMime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: fallbackMime else fallbackMime
+                            }
+                            break
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        val uri = targetUri
+            ?: return@withContext buildResponse(
+                requestId = requestId,
+                ok = false,
+                error = "No recently received file found on your phone."
+            )
+
+        val openIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, targetMime.ifBlank { "*/*" })
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return@withContext try {
+            appContext.startActivity(openIntent)
+            buildResponse(
+                requestId = requestId,
+                ok = true,
+                result = JSONObject().apply { put("filename", targetName) },
+                message = "Opened '${targetName.ifBlank { "received file" }}' on your phone."
+            )
+        } catch (_: Exception) {
+            postSimpleNotification(
+                id = FILE_NOTIFICATION_BASE_ID + 99,
+                title = "Open ${targetName.ifBlank { "file" }}",
+                body = "Tap to open the received file on your phone",
+                tapIntent = openIntent
+            )
+            buildResponse(
+                requestId = requestId,
+                ok = true,
+                result = JSONObject().apply { put("filename", targetName) },
+                message = "Posted a tap-to-open notification for '${targetName.ifBlank { "received file" }}' on your phone."
+            )
+        }
+    }
+
     private fun postSimpleNotification(id: Int, title: String, body: String, tapIntent: Intent) {
         if (!canPostNotifications()) return
         ensureAlertNotificationChannel()
@@ -2233,6 +2711,216 @@ class PhoneActionHandler(private val context: Context) {
         return processes.any {
             it.processName == myPkg &&
                 it.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        }
+    }
+
+    private fun handleGetUiTree(requestId: String, params: JSONObject): String {
+        val maxNodes = params.optInt("max_nodes", 120)
+        val res = JarvisAccessibilityService.getUiTreeJson(maxNodes)
+        return res.fold(
+            onSuccess = { tree ->
+                val count = tree.optInt("node_count", 0)
+                buildResponse(requestId, ok = true, result = tree, message = "Read $count UI nodes from active screen.")
+            },
+            onFailure = { e ->
+                buildResponse(requestId, ok = false, error = e.localizedMessage ?: "Failed to read UI tree.")
+            }
+        )
+    }
+
+    private suspend fun handleTap(requestId: String, params: JSONObject): String {
+        val x = params.optDouble("x", Double.NaN)
+        val y = params.optDouble("y", Double.NaN)
+        if (x.isNaN() || y.isNaN()) {
+            return buildResponse(requestId, ok = false, error = "Both 'x' and 'y' coordinates are required.")
+        }
+        val res = JarvisAccessibilityService.tapAt(x.toFloat(), y.toFloat())
+        return res.fold(
+            onSuccess = {
+                buildResponse(
+                    requestId,
+                    ok = true,
+                    result = JSONObject().put("x", x.toInt()).put("y", y.toInt()),
+                    message = "Tapped (${x.toInt()}, ${y.toInt()})."
+                )
+            },
+            onFailure = { e ->
+                buildResponse(requestId, ok = false, error = e.localizedMessage ?: "Tap failed.")
+            }
+        )
+    }
+
+    private suspend fun handleClickText(requestId: String, params: JSONObject): String {
+        val query = params.optString("query", params.optString("text", "")).trim()
+        if (query.isBlank()) {
+            return buildResponse(requestId, ok = false, error = "Parameter 'query' is required.")
+        }
+        val res = JarvisAccessibilityService.clickByText(query)
+        return res.fold(
+            onSuccess = { label ->
+                buildResponse(
+                    requestId,
+                    ok = true,
+                    result = JSONObject().put("clicked", label),
+                    message = "Clicked '$label'."
+                )
+            },
+            onFailure = { e ->
+                buildResponse(requestId, ok = false, error = e.localizedMessage ?: "Element not found.")
+            }
+        )
+    }
+
+    private suspend fun handleSwipe(requestId: String, params: JSONObject): String {
+        val dir = params.optString("direction", "").trim()
+        val x1 = if (params.has("x1") && !params.isNull("x1")) params.optDouble("x1").toFloat() else null
+        val y1 = if (params.has("y1") && !params.isNull("y1")) params.optDouble("y1").toFloat() else null
+        val x2 = if (params.has("x2") && !params.isNull("x2")) params.optDouble("x2").toFloat() else null
+        val y2 = if (params.has("y2") && !params.isNull("y2")) params.optDouble("y2").toFloat() else null
+        val durationMs = params.optLong("duration_ms", 320L)
+        val res = JarvisAccessibilityService.swipe(dir, x1, y1, x2, y2, durationMs)
+        return res.fold(
+            onSuccess = {
+                val label = if (dir.isNotBlank()) dir else "custom"
+                buildResponse(requestId, ok = true, message = "Swiped $label.")
+            },
+            onFailure = { e ->
+                buildResponse(requestId, ok = false, error = e.localizedMessage ?: "Swipe failed.")
+            }
+        )
+    }
+
+    private fun handleTypeText(requestId: String, params: JSONObject): String {
+        val text = params.optString("text", "")
+        if (text.isEmpty()) {
+            return buildResponse(requestId, ok = false, error = "Parameter 'text' is required.")
+        }
+        val nodeIndex = if (params.has("node_index") && !params.isNull("node_index")) {
+            params.optInt("node_index")
+        } else {
+            null
+        }
+        val res = JarvisAccessibilityService.typeText(text, nodeIndex)
+        return res.fold(
+            onSuccess = { msg -> buildResponse(requestId, ok = true, message = msg) },
+            onFailure = { e -> buildResponse(requestId, ok = false, error = e.localizedMessage ?: "Type failed.") }
+        )
+    }
+
+    private fun handleGlobalAction(requestId: String, params: JSONObject): String {
+        val actionName = params.optString("global_action", params.optString("action", "")).trim()
+        val res = JarvisAccessibilityService.performNamedGlobalAction(actionName)
+        return res.fold(
+            onSuccess = { msg -> buildResponse(requestId, ok = true, message = msg) },
+            onFailure = { e -> buildResponse(requestId, ok = false, error = e.localizedMessage ?: "Global action failed.") }
+        )
+    }
+
+    private fun handleOpenApp(requestId: String, params: JSONObject): String {
+        val pkgInput = params.optString("package_name", "").trim()
+        val appName = params.optString("app_name", params.optString("name", "")).trim()
+        val pm = appContext.packageManager
+
+        var targetPkg: String? = null
+        var targetLabel: String = pkgInput.ifBlank { appName }
+
+        if (pkgInput.isNotBlank()) {
+            targetPkg = pkgInput
+        } else if (appName.isNotBlank()) {
+            val needle = appName.lowercase(Locale.ROOT)
+            val apps = try {
+                pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            var bestMatch: Pair<String, String>? = null
+            for (info in apps) {
+                if (pm.getLaunchIntentForPackage(info.packageName) == null) continue
+                val label = try { pm.getApplicationLabel(info).toString() } catch (_: Exception) { info.packageName }
+                val lower = label.lowercase(Locale.ROOT)
+                if (lower == needle) {
+                    bestMatch = info.packageName to label
+                    break
+                }
+                if (bestMatch == null && (lower.contains(needle) || info.packageName.lowercase(Locale.ROOT).contains(needle))) {
+                    bestMatch = info.packageName to label
+                }
+            }
+            targetPkg = bestMatch?.first
+            if (bestMatch != null) targetLabel = bestMatch.second
+        } else {
+            return buildResponse(requestId, ok = false, error = "Provide 'app_name' or 'package_name'.")
+        }
+
+        val resolvedPkg = targetPkg
+            ?: return buildResponse(requestId, ok = false, error = "No launchable app found matching '$appName'.")
+
+        val launchIntent = pm.getLaunchIntentForPackage(resolvedPkg)
+            ?: return buildResponse(requestId, ok = false, error = "App '$resolvedPkg' cannot be launched.")
+
+        return try {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(launchIntent)
+            buildResponse(
+                requestId,
+                ok = true,
+                result = JSONObject().put("package_name", resolvedPkg).put("app_name", targetLabel),
+                message = "Opened $targetLabel."
+            )
+        } catch (e: Exception) {
+            buildResponse(requestId, ok = false, error = e.localizedMessage ?: "Could not launch $targetLabel.")
+        }
+    }
+
+    private fun handleSetBrightness(requestId: String, params: JSONObject): String {
+        val level = params.optInt("level", -1).coerceIn(0, 100)
+        if (!Settings.System.canWrite(appContext)) {
+            return buildResponse(
+                requestId,
+                ok = false,
+                error = "Modify System Settings permission is required to change brightness. Open Settings -> Apps -> JARVIS Mobile -> Modify system settings."
+            )
+        }
+        return try {
+            Settings.System.putInt(
+                appContext.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+            )
+            val raw = ((level / 100.0) * 255.0).roundToInt().coerceIn(0, 255)
+            Settings.System.putInt(appContext.contentResolver, Settings.System.SCREEN_BRIGHTNESS, raw)
+            buildResponse(
+                requestId,
+                ok = true,
+                result = JSONObject().put("level", level),
+                message = "Screen brightness set to $level%."
+            )
+        } catch (e: Exception) {
+            buildResponse(requestId, ok = false, error = e.localizedMessage ?: "Failed to set brightness.")
+        }
+    }
+
+    private fun handleClipboardSync(requestId: String, params: JSONObject): String {
+        val mode = params.optString("mode", if (params.has("text")) "set" else "get").trim().lowercase(Locale.ROOT)
+        val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return buildResponse(requestId, ok = false, error = "Clipboard service unavailable.")
+        return try {
+            if (mode == "set") {
+                val text = params.optString("text", "")
+                val clip = ClipData.newPlainText("JARVIS", text)
+                cm.setPrimaryClip(clip)
+                buildResponse(requestId, ok = true, result = JSONObject().put("mode", "set"), message = "Copied text to phone clipboard.")
+            } else {
+                val clipText = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(appContext)?.toString().orEmpty()
+                buildResponse(
+                    requestId,
+                    ok = true,
+                    result = JSONObject().put("mode", "get").put("text", clipText),
+                    message = if (clipText.isNotEmpty()) clipText else "Phone clipboard is empty."
+                )
+            }
+        } catch (e: Exception) {
+            buildResponse(requestId, ok = false, error = e.localizedMessage ?: "Clipboard sync failed.")
         }
     }
 
