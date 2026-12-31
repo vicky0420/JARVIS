@@ -33,7 +33,11 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.jarvis.mobile.JarvisApplication
+import com.jarvis.mobile.BuildConfig
 import com.jarvis.mobile.auth.SecureStorage
+import com.jarvis.mobile.update.AppUpdater
+import com.jarvis.mobile.update.UpdateInfo
+import kotlinx.coroutines.launch
 import com.jarvis.mobile.service.JarvisAccessibilityService
 import com.jarvis.mobile.ui.theme.*
 
@@ -523,6 +527,116 @@ fun SettingsScreen(
                                 checked = allowDevCerts,
                                 onCheckedChange = { allowDevCerts = it }
                             )
+                        }
+                    }
+                }
+
+                SectionHudTitle("UPDATES")
+
+                var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+                var checkingUpdate by remember { mutableStateOf(false) }
+                var downloadingUpdate by remember { mutableStateOf(false) }
+                var downloadProgress by remember { mutableFloatStateOf(0f) }
+                var updateError by remember { mutableStateOf<String?>(null) }
+                val updateScope = rememberCoroutineScope()
+
+                HudChamferCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cutSize = 10.dp,
+                    borderColor = if (updateInfo?.updateAvailable == true) StarkGoldBright else StarkCyan.copy(alpha = 0.45f),
+                    accentColor = if (updateInfo?.updateAvailable == true) StarkGoldBright else StarkCyan,
+                    contentPadding = 14.dp
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Current: v${BuildConfig.VERSION_NAME}",
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StarkText
+                            )
+                            if (updateInfo?.updateAvailable == true) {
+                                Text(
+                                    text = "UPDATE AVAILABLE",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StarkGoldBright
+                                )
+                            }
+                        }
+
+                        updateInfo?.let { info ->
+                            Text(
+                                text = if (info.updateAvailable) "Latest: v${info.latestVersion}" else info.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (info.updateAvailable) StarkEmerald else StarkTextDim
+                            )
+                            if (info.updateAvailable && info.releaseNotes.isNotBlank()) {
+                                Text(
+                                    text = info.releaseNotes.take(400),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StarkTextDim
+                                )
+                            }
+                        }
+
+                        if (downloadingUpdate) {
+                            LinearProgressIndicator(
+                                progress = { downloadProgress },
+                                color = StarkCyan,
+                                trackColor = StarkSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        updateError?.let { err ->
+                            Text(text = err, color = StarkRed, style = MaterialTheme.typography.bodySmall)
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    checkingUpdate = true
+                                    updateError = null
+                                    updateScope.launch {
+                                        updateInfo = AppUpdater.checkForUpdates(BuildConfig.VERSION_NAME)
+                                        checkingUpdate = false
+                                    }
+                                },
+                                enabled = !checkingUpdate && !downloadingUpdate,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (checkingUpdate) "Checking..." else "Check for Updates", maxLines = 1)
+                            }
+                            if (updateInfo?.updateAvailable == true && !updateInfo?.apkDownloadUrl.isNullOrBlank()) {
+                                Button(
+                                    onClick = {
+                                        val url = updateInfo?.apkDownloadUrl ?: return@Button
+                                        downloadingUpdate = true
+                                        downloadProgress = 0f
+                                        updateError = null
+                                        updateScope.launch {
+                                            val res = AppUpdater.downloadAndInstallApk(context, url) { p ->
+                                                downloadProgress = p
+                                            }
+                                            downloadingUpdate = false
+                                            res.onFailure { e ->
+                                                updateError = e.localizedMessage ?: "Download failed."
+                                            }
+                                        }
+                                    },
+                                    enabled = !downloadingUpdate,
+                                    colors = ButtonDefaults.buttonColors(containerColor = StarkCyan, contentColor = StarkDarkBg),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (downloadingUpdate) "${(downloadProgress * 100).toInt()}%" else "Download & Install", maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }

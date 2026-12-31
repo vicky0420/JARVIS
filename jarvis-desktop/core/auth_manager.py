@@ -227,6 +227,34 @@ class AuthManager:
             "display_name": str(u.get("display_name") or ""),
         }
 
+    def has_valid_session(self) -> bool:
+        """Return True only when a non-empty access_token AND user_id are present."""
+        s = self._session
+        if not isinstance(s, dict):
+            s = self._load_saved_session()
+            if isinstance(s, dict):
+                self._session = s
+        if not isinstance(s, dict):
+            return False
+        tok = str(s.get("access_token") or "").strip()
+        u = s.get("user") if isinstance(s.get("user"), dict) else {}
+        uid = str(u.get("user_id") or u.get("id") or "").strip()
+        return bool(tok and uid)
+
+    def clear_partial_session(self) -> None:
+        """Clear any incomplete/invalid local auth state without crashing."""
+        self._session = None
+        if _HAVE_KEYRING and keyring is not None:
+            try:
+                keyring.delete_password(KEYRING_SERVICE, KEYRING_ACCOUNT)
+            except Exception:
+                pass
+        try:
+            if SESSION_FALLBACK_FILE.exists():
+                SESSION_FALLBACK_FILE.unlink()
+        except Exception:
+            pass
+
     def restore_session(self) -> dict[str, Any] | None:
         """Restore saved session; refresh access token via Supabase if configured."""
         saved = self._load_saved_session()
@@ -242,7 +270,14 @@ class AuthManager:
             )
             if 200 <= code < 300 and isinstance(res, dict) and res.get("access_token"):
                 return self._finalize_auth_payload(res, fallback_provider=saved.get("user", {}).get("auth_provider", "email"))
-        # Keep cached local session user if offline
+            # Explicit auth rejection (400/401/403) means session is revoked/expired
+            if code in (400, 401, 403):
+                self.clear_partial_session()
+                return None
+        # Keep cached local session only if complete (access_token + user_id)
+        if not self.has_valid_session():
+            self.clear_partial_session()
+            return None
         return self.get_current_user()
 
     def sign_out(self) -> None:

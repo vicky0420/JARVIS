@@ -33,10 +33,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.paths import resource_path, user_config_path
+from pathlib import Path
+
+from core.paths import atomic_write_json, resource_path, user_config_path, user_state_path
 
 
-def _active_api_file() -> "Path":
+def _active_api_file() -> Path:
     return user_config_path()
 
 
@@ -53,14 +55,88 @@ def _load_cfg() -> dict[str, Any]:
 
 def _save_cfg(updates: dict[str, Any]) -> None:
     p = _active_api_file()
-    p.parent.mkdir(parents=True, exist_ok=True)
     data = _load_cfg()
     data.update(updates)
-    p.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    atomic_write_json(p, data, indent=4)
+
+
+def _current_uid_key() -> str:
+    try:
+        from core.auth_manager import auth_manager
+        u = auth_manager.get_current_user() or {}
+        uid = str(u.get("user_id") or u.get("id") or "").strip()
+        if uid:
+            return uid
+    except Exception:
+        pass
+    return "__default__"
+
+
+def read_user_state(user_id: str | None = None) -> dict[str, Any]:
+    """Read onboarding/state flags from canonical ``%APPDATA%\\JARVIS\\config\\user_state.json``."""
+    p = user_state_path()
+    uid = (user_id or "").strip() or _current_uid_key()
+    all_state: dict[str, Any] = {}
+    try:
+        if p.exists():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                all_state = raw
+    except Exception:
+        all_state = {}
+    users = all_state.get("users")
+    if isinstance(users, dict) and isinstance(users.get(uid), dict):
+        return dict(users[uid])
+    # Legacy fallback: read onboarding_complete from per-user api_keys.json if not yet migrated
+    legacy = _load_cfg()
+    if "onboarding_complete" in legacy:
+        return {"onboarding_complete": bool(legacy.get("onboarding_complete", False))}
+    return {}
+
+
+def write_user_state(updates: dict[str, Any], user_id: str | None = None) -> None:
+    """Atomically write onboarding/state flags to ``user_state.json``."""
+    p = user_state_path()
+    uid = (user_id or "").strip() or _current_uid_key()
+    all_state: dict[str, Any] = {}
+    try:
+        if p.exists():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                all_state = raw
+    except Exception:
+        all_state = {}
+    users = all_state.get("users")
+    if not isinstance(users, dict):
+        users = {}
+    cur = users.get(uid)
+    cur = dict(cur) if isinstance(cur, dict) else {}
+    cur.update(updates)
+    users[uid] = cur
+    all_state["users"] = users
+    atomic_write_json(p, all_state, indent=2)
 
 
 def _detect_tailscale_ip() -> str:
-    """Auto-detect this PC's live Tailscale IPv4 address if installed and running."""
+    """Auto-detect this PC's live Tailscale IPv4 address without requiring admin rights."""
+    # 1. Read interface addresses directly via psutil (instant, no admin pipe needed)
+    try:
+        import ipaddress
+        import psutil  # type: ignore
+        cgnat = ipaddress.ip_network("100.64.0.0/10")
+        for addrs in psutil.net_if_addrs().values():
+            for addr in addrs:
+                if addr.family == socket.AF_INET:
+                    ip_str = addr.address
+                    try:
+                        if ipaddress.ip_address(ip_str) in cgnat:
+                            return ip_str
+                    except ValueError:
+                        pass
+    except Exception:
+        pass
+
+    # 2. Fallback to tailscale CLI if available and accessible
     import shutil, subprocess
     candidates = [shutil.which("tailscale"), r"C:\Program Files\Tailscale\tailscale.exe"]
     kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if os.name == "nt" else {}
@@ -70,9 +146,9 @@ def _detect_tailscale_ip() -> str:
         try:
             r = subprocess.run([exe, "ip", "-4"], capture_output=True, text=True, timeout=4, **kw)
             if r.returncode == 0:
-                ip = (r.stdout or "").strip().splitlines()[0].strip()
-                if ip:
-                    return ip
+                lines = (r.stdout or "").strip().splitlines()
+                if lines and lines[0].strip():
+                    return lines[0].strip()
         except Exception:
             pass
     return ""
@@ -87,13 +163,50 @@ def _detect_local_ip() -> str:
         return "127.0.0.1"
 
 
-def needs_setup_wizard() -> bool:
-    """Return True if Gemini API key is missing/empty OR onboarding isn't complete."""
+def resolve_startup_screen(auth_mgr: Any = None) -> str:
+    """Deterministic startup state-machine gate.
+
+    Returns one of:
+      - ``"login"``          — Supabase auth configured and no valid session
+      - ``"wizard_api_key"`` — Gemini API key missing or unverified
+      - ``"wizard_pairing"`` — Onboarding/mobile pairing not yet completed
+      - ``"dashboard"``      — Steps 1–3 all satisfied
+    """
+    if auth_mgr is None:
+        try:
+            from core.auth_manager import auth_manager as auth_mgr
+        except Exception:
+            auth_mgr = None
+
+    uid = None
+    if auth_mgr is not None and auth_mgr.is_configured():
+        if not auth_mgr.has_valid_session():
+            return "login"
+        u = auth_mgr.get_current_user() or {}
+        uid = str(u.get("user_id") or u.get("id") or "").strip() or None
+
     cfg = _load_cfg()
     key = str(cfg.get("gemini_api_key") or "").strip()
-    if not key:
+    verified = cfg.get("gemini_api_key_verified")
+    # Treat pre-v1.0.1 saved keys (where the flag wasn't stored yet) as verified only if non-empty
+    if not key or verified is False:
+        return "wizard_api_key"
+
+    state = read_user_state(user_id=uid)
+    if not bool(state.get("onboarding_complete", False)):
+        return "wizard_pairing"
+
+    return "dashboard"
+
+
+def needs_setup_wizard() -> bool:
+    """Return True if Gemini API key is missing/unverified OR onboarding isn't complete."""
+    cfg = _load_cfg()
+    key = str(cfg.get("gemini_api_key") or "").strip()
+    if not key or cfg.get("gemini_api_key_verified") is False:
         return True
-    return not bool(cfg.get("onboarding_complete", False))
+    state = read_user_state()
+    return not bool(state.get("onboarding_complete", False))
 
 
 class SetupWizard(QDialog):
@@ -105,12 +218,15 @@ class SetupWizard(QDialog):
         parent: QWidget | None = None,
         remote_key_provider: Callable[[], Any] | None = None,
         mobile_status_provider: Callable[[], dict[str, Any]] | None = None,
+        start_step: int = 0,
     ):
         super().__init__(parent)
         self._remote_key_provider = remote_key_provider
         self._mobile_status_provider = mobile_status_provider
+        self._start_step = 1 if start_step == 1 else 0
         self._verified_key = ""
         self._verifying = False
+        self._auto_finished = False
 
         self.setWindowTitle("J.A.R.V.I.S — Setup Wizard")
         ico = resource_path("assets", "jarvis.ico")
@@ -200,13 +316,15 @@ class SetupWizard(QDialog):
         self._verify_ok_sig.connect(self._on_verify_ok)
         self._verify_err_sig.connect(self._on_verify_err)
 
-        # ALWAYS start at Step 1 (Gemini API Key) with a blank input field
-        self._key_in.clear()
-        self._stack.setCurrentIndex(0)
-
         self._poll_timer = QTimer(self)
-        self._poll_timer.setInterval(2000)
+        self._poll_timer.setInterval(1200)
         self._poll_timer.timeout.connect(self._poll_mobile_status)
+
+        if self._start_step == 1:
+            self._go_to_step2()
+        else:
+            self._key_in.clear()
+            self._stack.setCurrentIndex(0)
 
     # ── Step 1: Gemini API Key ───────────────────────────────────────────────
 
@@ -295,7 +413,7 @@ class SetupWizard(QDialog):
         self._verifying = False
         self._verified_key = key
         os_name = platform.system().lower()
-        _save_cfg({"gemini_api_key": key, "os_system": os_name})
+        _save_cfg({"gemini_api_key": key, "gemini_api_key_verified": True, "os_system": os_name})
         os.environ["GEMINI_API_KEY"] = key
 
         self._key_in.setStyleSheet("border: 1px solid #34d399;")
@@ -406,8 +524,8 @@ class SetupWizard(QDialog):
         best_ip = ts_ip or local_ip
         self._active_ip = best_ip
         ip_label = f"Tailscale IP: {ts_ip}" if ts_ip else f"LAN IP: {local_ip}"
-        qr_data = json.dumps({"ip": best_ip, "port": 8000, "tailscale_ip": ts_ip})
-        key_txt = f"{ip_label}\nOpen Mobile Link in HUD for a 1-time pairing code"
+        qr_data = ""
+        key_txt = f"{ip_label}\nStarting pairing service..."
         if callable(self._remote_key_provider):
             try:
                 res = self._remote_key_provider()
@@ -415,15 +533,33 @@ class SetupWizard(QDialog):
                     url = res[0]
                     key = res[1]
                     auto = res[2] if len(res) >= 3 else url
-                    if auto and ts_ip:
-                        sep = "&" if "?" in auto else "?"
-                        auto = f"{auto}{sep}tailscale_ip={urllib.parse.quote(ts_ip)}"
-                    qr_data = auto or json.dumps({"ip": best_ip, "port": 8000, "token": key, "tailscale_ip": ts_ip})
+                    # Match the exact HUD Remote Control QR payload schema:
+                    # append tailscale_ip + user_id + display_name to the /auto-login URL
+                    if auto:
+                        extra_params: dict[str, str] = {}
+                        if ts_ip:
+                            extra_params["tailscale_ip"] = ts_ip
+                        try:
+                            from core.auth_manager import auth_manager
+                            prof = auth_manager.get_profile_for_qr()
+                            for k, v in prof.items():
+                                if v:
+                                    extra_params[k] = v
+                        except Exception:
+                            pass
+                        if extra_params:
+                            sep = "&" if "?" in auto else "?"
+                            auto = f"{auto}{sep}{urllib.parse.urlencode(extra_params)}"
+                        qr_data = auto
+                    else:
+                        qr_data = json.dumps({"ip": best_ip, "port": 8000, "token": key, "tailscale_ip": ts_ip})
                     key_txt = f"{ip_label}\nPairing Key: {key}"
             except Exception:
                 pass
-        else:
-            key_txt = f"{ip_label} (Port 8000)"
+        if not qr_data:
+            qr_data = json.dumps({"ip": best_ip, "port": 8000, "tailscale_ip": ts_ip})
+            if not callable(self._remote_key_provider):
+                key_txt = f"{ip_label} (Port 8000)"
 
         self._info_lbl.setText(key_txt)
         try:
@@ -447,15 +583,19 @@ class SetupWizard(QDialog):
             return
         try:
             st = self._mobile_status_provider() or {}
-            if st.get("connected"):
+            if st.get("connected") and not self._auto_finished:
+                self._auto_finished = True
+                self._poll_timer.stop()
                 self._mob_status_lbl.setStyleSheet("color: #34d399; font-size: 11px; font-weight: 700;")
                 self._mob_status_lbl.setText("● Mobile Connected!")
+                write_user_state({"onboarding_complete": True})
+                QTimer.singleShot(900, self.accept)
         except Exception:
             pass
 
     def _finish_wizard(self) -> None:
         self._poll_timer.stop()
-        _save_cfg({"onboarding_complete": True})
+        write_user_state({"onboarding_complete": True})
         self.accept()
 
     def closeEvent(self, event) -> None:

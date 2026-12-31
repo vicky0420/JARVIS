@@ -3676,10 +3676,11 @@ class JarvisLive:
         # for host-API enumeration on the Qt thread.
         audio_devices.prefetch()
 
-        # Start dashboard (optional — needs: pip install fastapi "uvicorn[standard]" cryptography)
+        # Start dashboard (reusing early pairing server from Wizard Step 2 if present)
         try:
             from dashboard.server import DashboardServer
-            self._dashboard = DashboardServer()
+            _pre = getattr(self.ui, "prestarted_dashboard", None)
+            self._dashboard = _pre if _pre is not None else DashboardServer()
             self._dashboard.set_connect_callback(self._on_phone_connected)
             self._dashboard.set_mute_callback(lambda m: self.ui.set_muted(bool(m)))
             self._dashboard.set_clipboard_callback(lambda t, h: self.ui.set_clipboard_from_remote(t, h))
@@ -3696,7 +3697,8 @@ class JarvisLive:
             self._dashboard.set_call_event_callback(self._on_phone_call_event)
             self._dashboard.set_file_received_callback(self._on_file_received_from_phone)
             self.ui.set_mobile_status_provider(self._dashboard.device_status)
-            asyncio.create_task(self._dashboard.serve())
+            if _pre is None:
+                asyncio.create_task(self._dashboard.serve())
             # Runs for the whole lifetime, not just inside an active session
             asyncio.create_task(self._process_dashboard_commands())
             asyncio.create_task(self._process_lens_frames())

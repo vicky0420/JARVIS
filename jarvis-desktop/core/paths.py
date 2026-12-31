@@ -82,6 +82,38 @@ def user_config_path(user_id: str | None = None) -> Path:
     return data_path("config", "api_keys.json")
 
 
+def settings_path() -> Path:
+    """Canonical writable user settings file (``%APPDATA%\\JARVIS\\config\\settings.json`` when frozen)."""
+    return data_path("config", "settings.json")
+
+
+def user_state_path() -> Path:
+    """Canonical writable onboarding/state file (``%APPDATA%\\JARVIS\\config\\user_state.json`` when frozen)."""
+    return data_path("config", "user_state.json")
+
+
+def atomic_write_json(path: Path, data: dict[str, Any], indent: int = 2) -> None:
+    """Atomically write JSON to ``path`` so abrupt exits never leave a corrupt file."""
+    import json
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, indent=indent)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def win_subprocess_kwargs() -> dict[str, Any]:
     """Return kwargs to hide console windows on Windows subprocess calls."""
     if sys.platform == "win32":

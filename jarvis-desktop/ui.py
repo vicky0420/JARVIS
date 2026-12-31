@@ -73,12 +73,22 @@ API_FILE   = CONFIG_DIR / "api_keys.json"
 
 
 def _read_full_config() -> dict:
-    """Read the active user's api_keys.json config dict. Returns {} on any error."""
+    """Return merged active user ``api_keys.json`` + canonical ``settings.json`` (settings wins)."""
+    merged: dict = {}
     try:
         p = user_config_path()
-        return json.loads(p.read_text(encoding="utf-8"))
+        if p.exists():
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                merged.update(data)
     except Exception:
-        return {}
+        pass
+    try:
+        from memory.config_manager import load_settings
+        merged.update(load_settings())
+    except Exception:
+        pass
+    return merged
 
 
 # Single source of truth for the release name — the window title, the header
@@ -2938,13 +2948,25 @@ class RemoteKeyOverlay(QWidget):
             return
         try:
             import urllib.parse as _up
-            from core.auth_manager import auth_manager
-            prof = auth_manager.get_profile_for_qr()
-            if prof.get("user_id") or prof.get("display_name"):
+            extra_params: dict[str, str] = {}
+            try:
+                from ui_setup_wizard import _detect_tailscale_ip
+                ts_ip = _detect_tailscale_ip()
+                if ts_ip:
+                    extra_params["tailscale_ip"] = ts_ip
+            except Exception:
+                pass
+            try:
+                from core.auth_manager import auth_manager
+                prof = auth_manager.get_profile_for_qr()
+                for k, v in prof.items():
+                    if v:
+                        extra_params[k] = v
+            except Exception:
+                pass
+            if extra_params:
                 sep = "&" if "?" in url else "?"
-                q = _up.urlencode({k: v for k, v in prof.items() if v})
-                if q:
-                    url = f"{url}{sep}{q}"
+                url = f"{url}{sep}{_up.urlencode(extra_params)}"
         except Exception:
             pass
         try:
@@ -3063,6 +3085,7 @@ class MainWindow(QMainWindow):
     _live_screen_sig = pyqtSignal(bool)      # True=Live Screen ON, False=OFF
     _mute_sig        = pyqtSignal(bool)      # Thread-safe global Mute sync from Mobile/backend
     _quota_sig      = pyqtSignal(dict)       # Gemini API QuotaGuard snapshot
+    _update_sig     = pyqtSignal(dict)       # GitHub Releases update check result
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -4283,8 +4306,12 @@ class MainWindow(QMainWindow):
                 a_mail = menu.addAction(_u["email"])
                 a_mail.setEnabled(False)
             menu.addSeparator()
+            a_upd = menu.addAction("Check for Updates")
             a_out = menu.addAction("Sign Out")
             chosen = menu.exec(self._profile_btn.mapToGlobal(self._profile_btn.rect().bottomLeft()))
+            if chosen == a_upd:
+                self._open_updates_dialog()
+                return
             if chosen == a_out:
                 try:
                     from core.auth_manager import auth_manager as _am2
@@ -4308,14 +4335,27 @@ class MainWindow(QMainWindow):
                         _nn = (_nu.get("display_name") or _nu.get("email") or "ACCOUNT").strip().split("@")[0][:12]
                         self._profile_btn.setText(f"👤 {_nn}")
                         self._profile_btn.setToolTip(_nu.get("email") or "Signed-in account")
-                        # Re-run 2-Step Setup Wizard if API key or onboarding is missing
-                        from ui_setup_wizard import SetupWizard, needs_setup_wizard
-                        if needs_setup_wizard():
-                            wiz = SetupWizard(
-                                remote_key_provider=self.on_remote_clicked,
-                                mobile_status_provider=self._mobile_status_provider,
-                            )
-                            wiz.exec()
+                        # Re-run strict startup state-machine gate after logout/re-login
+                        from ui_setup_wizard import SetupWizard, resolve_startup_screen
+                        while True:
+                            _scr = resolve_startup_screen(_am3)
+                            if _scr == "login":
+                                login = LoginWindow(_am3)
+                                if not login.exec() or not _am3.has_valid_session():
+                                    QApplication.instance().quit()
+                                    return
+                                continue
+                            if _scr in ("wizard_api_key", "wizard_pairing"):
+                                wiz = SetupWizard(
+                                    remote_key_provider=self.on_remote_clicked,
+                                    mobile_status_provider=self._mobile_status_provider,
+                                    start_step=(1 if _scr == "wizard_pairing" else 0),
+                                )
+                                if not wiz.exec():
+                                    QApplication.instance().quit()
+                                    return
+                                continue
+                            break
                         self._ready = self._check_config()
                         if self._overlay:
                             self._overlay.hide()
@@ -4330,6 +4370,22 @@ class MainWindow(QMainWindow):
                 except Exception:
                     QApplication.instance().quit()
         self._profile_btn.clicked.connect(_open_profile_menu)
+        self._update_banner_btn = QPushButton("↑ Update Available")
+        self._update_banner_btn.setFixedHeight(26)
+        self._update_banner_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._update_banner_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._update_banner_btn.setStyleSheet(
+            "QPushButton { background: rgba(245, 158, 11, 0.16); color: #fbbf24; "
+            "border: 1px solid #f59e0b; border-radius: 13px; padding: 0 10px; }"
+            "QPushButton:hover { background: rgba(245, 158, 11, 0.28); }"
+        )
+        self._update_banner_btn.clicked.connect(self._open_updates_dialog)
+        self._update_banner_btn.setVisible(False)
+        self._latest_update_info: dict = {}
+        self._update_sig.connect(self._on_update_checked)
+        threading.Thread(target=self._bg_check_updates, daemon=True).start()
+        lay.addSpacing(6)
+        lay.addWidget(self._update_banner_btn)
         lay.addSpacing(10)
         lay.addWidget(self._profile_btn)
         return w
@@ -5850,6 +5906,108 @@ class MainWindow(QMainWindow):
 
     # ── Customization ────────────────────────────────────────────────────────────
 
+    def _bg_check_updates(self) -> None:
+        try:
+            from core.updater import check_for_updates
+            self._update_sig.emit(check_for_updates())
+        except Exception:
+            pass
+
+    def _on_update_checked(self, info: dict) -> None:
+        self._latest_update_info = dict(info or {})
+        if info.get("update_available") and hasattr(self, "_update_banner_btn"):
+            self._update_banner_btn.setText(f"↑ Update v{info.get('latest_version', '')}")
+            self._update_banner_btn.setVisible(True)
+        elif hasattr(self, "_update_banner_btn"):
+            self._update_banner_btn.setVisible(False)
+
+    def _open_updates_dialog(self) -> None:
+        from PyQt6.QtWidgets import QDialog
+        from version import APP_VERSION as _VER
+        from core.updater import check_for_updates, download_update, launch_installer
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("J.A.R.V.I.S — Updates")
+        dlg.setFixedSize(440, 340)
+        dlg.setStyleSheet(
+            "QDialog { background: #050a14; color: #e2e8f0; font-family: 'Segoe UI', Consolas; }"
+            "QLabel { color: #cbd5e1; }"
+            "QPushButton { background: #0b1424; color: #00e5ff; border: 1px solid #00b8d4; "
+            "border-radius: 6px; padding: 8px 14px; font-weight: 600; }"
+            "QPushButton:hover { background: #0f2540; }"
+            "QPushButton:disabled { color: #64748b; border-color: #334155; }"
+        )
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(22, 20, 22, 20)
+        v.setSpacing(10)
+
+        cur_lbl = QLabel(f"Current Version: v{_VER}")
+        cur_lbl.setStyleSheet("color: #00e5ff; font-size: 13px; font-weight: 700;")
+        v.addWidget(cur_lbl)
+
+        status_lbl = QLabel(self._latest_update_info.get("message") or f"You're up to date (v{_VER})")
+        v.addWidget(status_lbl)
+
+        notes_box = QTextEdit()
+        notes_box.setReadOnly(True)
+        notes_box.setStyleSheet("background: #0b1424; border: 1px solid #1e3a5f; border-radius: 6px; padding: 6px; color: #94a3b8;")
+        notes_box.setPlainText(self._latest_update_info.get("release_notes") or "No release notes available.")
+        v.addWidget(notes_box, 1)
+
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setValue(0)
+        bar.setVisible(False)
+        v.addWidget(bar)
+
+        row = QHBoxLayout()
+        chk_btn = QPushButton("Check for Updates")
+        inst_btn = QPushButton("Download & Install Update")
+        inst_btn.setEnabled(bool(self._latest_update_info.get("update_available") and self._latest_update_info.get("download_url")))
+        row.addWidget(chk_btn)
+        row.addWidget(inst_btn)
+        v.addLayout(row)
+
+        def _refresh_ui(info: dict):
+            self._on_update_checked(info)
+            status_lbl.setText(info.get("message") or f"You're up to date (v{_VER})")
+            notes_box.setPlainText(info.get("release_notes") or "No release notes available.")
+            inst_btn.setEnabled(bool(info.get("update_available") and info.get("download_url")))
+            chk_btn.setEnabled(True)
+            chk_btn.setText("Check for Updates")
+
+        def _on_check():
+            chk_btn.setEnabled(False)
+            chk_btn.setText("Checking...")
+            def _w():
+                info = check_for_updates()
+                QTimer.singleShot(0, lambda: _refresh_ui(info))
+            threading.Thread(target=_w, daemon=True).start()
+
+        def _on_install():
+            dl_url = self._latest_update_info.get("download_url") or ""
+            if not dl_url:
+                return
+            inst_btn.setEnabled(False)
+            chk_btn.setEnabled(False)
+            bar.setVisible(True)
+            status_lbl.setText("Downloading update...")
+            def _prog(done: int, total: int):
+                pct = int((done / total) * 100) if total > 0 else 0
+                QTimer.singleShot(0, lambda p=pct: bar.setValue(p))
+            def _w():
+                try:
+                    path = download_update(dl_url, on_progress=_prog)
+                    launch_installer(path)
+                    QTimer.singleShot(200, lambda: QApplication.instance().quit())
+                except Exception as e:
+                    QTimer.singleShot(0, lambda err=str(e): (status_lbl.setText(f"Update failed: {err}"), inst_btn.setEnabled(True), chk_btn.setEnabled(True)))
+            threading.Thread(target=_w, daemon=True).start()
+
+        chk_btn.clicked.connect(_on_check)
+        inst_btn.clicked.connect(_on_install)
+        dlg.exec()
+
     def _open_customize(self):
         cfg = _read_full_config()
         if self._customize_overlay:
@@ -5912,14 +6070,10 @@ class MainWindow(QMainWindow):
                 voice_changed = True
 
         try:
-            data = _read_full_config()
-            data["assistant_name"] = self._assistant_name
-            data["user_name"] = user_name.strip()
+            from memory.config_manager import save_assistant_config, save_ui_color
+            save_assistant_config(self._assistant_name, user_name.strip())
             if ui_color:
-                data["ui_color"] = ui_color.strip().lower()
-            _p = user_config_path()
-            _p.parent.mkdir(parents=True, exist_ok=True)
-            _p.write_text(json.dumps(data, indent=4), encoding="utf-8")
+                save_ui_color(ui_color.strip().lower())
             self._log.append_log(f"SYS: Identity updated — {display}")
             if color_changed:
                 self._log.append_log(f"SYS: UI colour applied — {ui_color}")
@@ -6473,12 +6627,14 @@ class MainWindow(QMainWindow):
         self._overlay = ov
 
     def _on_setup_done(self, key: str, os_name: str):
+        from core.paths import atomic_write_json
+        from memory.config_manager import load_api_keys
         p = user_config_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        existing = _read_full_config()
+        existing = load_api_keys()
         existing["gemini_api_key"] = key.strip()
+        existing["gemini_api_key_verified"] = True
         existing["os_system"] = os_name
-        p.write_text(json.dumps(existing, indent=4), encoding="utf-8")
+        atomic_write_json(p, existing, indent=4)
         # Live-reload key into active env so Gemini/FastAPI engine picks it up immediately
         os.environ["GEMINI_API_KEY"] = key.strip()
         self._ready = True
@@ -6512,23 +6668,88 @@ class JarvisUI:
                 self._app.setWindowIcon(QIcon(str(_ico)))
         except Exception:
             pass
-        # Show login dialog before Setup/HUD when cloud auth is configured and no session exists
-        try:
-            from core.auth_manager import auth_manager
-            if auth_manager.is_configured() and not auth_manager.restore_session():
+        # Strict startup state-machine gate: NEVER bypass login or wizard steps.
+        self.prestarted_dashboard = None
+        self._prestarted_loop = None
+
+        def _ensure_pairing_server():
+            if self.prestarted_dashboard is not None:
+                return self.prestarted_dashboard
+            try:
+                import asyncio as _asyncio
+                import threading as _threading
+                from dashboard.server import DashboardServer
+                srv = DashboardServer()
+                self.prestarted_dashboard = srv
+                def _serve_bg():
+                    loop = _asyncio.new_event_loop()
+                    _asyncio.set_event_loop(loop)
+                    self._prestarted_loop = loop
+                    try:
+                        loop.run_until_complete(srv.serve())
+                    except Exception:
+                        pass
+                _threading.Thread(target=_serve_bg, daemon=True, name="jarvis-pairing-early").start()
+                return srv
+            except Exception:
+                return None
+
+        def _early_remote_key():
+            srv = _ensure_pairing_server()
+            if srv is None:
+                return None
+            key = srv.new_key()
+            url = srv.get_url()
+            manual = srv.get_manual_url()
+            return url, key, f"{url}/auto-login?key={key}", manual
+
+        def _early_mobile_status():
+            srv = self.prestarted_dashboard
+            if srv is None:
+                return {}
+            try:
+                return srv.device_status() or {}
+            except Exception:
+                return {}
+
+        from core.auth_manager import auth_manager
+        from ui_setup_wizard import SetupWizard, resolve_startup_screen
+        if auth_manager.is_configured():
+            try:
+                auth_manager.restore_session()
+            except Exception:
+                pass
+
+        while True:
+            screen = resolve_startup_screen(auth_manager)
+            if screen == "login":
                 from ui_login import LoginWindow
                 login = LoginWindow(auth_manager)
-                login.exec()
-        except Exception:
-            pass
-        # Run 2-Step Post-Login Setup Wizard BEFORE showing the main HUD
-        try:
-            from ui_setup_wizard import SetupWizard, needs_setup_wizard
-            if needs_setup_wizard():
-                wiz = SetupWizard()
-                wiz.exec()
-        except Exception:
-            pass
+                if not login.exec() or not auth_manager.has_valid_session():
+                    sys.exit(0)
+                continue
+            if screen == "wizard_api_key":
+                _ensure_pairing_server()
+                wiz = SetupWizard(
+                    remote_key_provider=_early_remote_key,
+                    mobile_status_provider=_early_mobile_status,
+                    start_step=0,
+                )
+                if not wiz.exec():
+                    sys.exit(0)
+                continue
+            if screen == "wizard_pairing":
+                _ensure_pairing_server()
+                wiz = SetupWizard(
+                    remote_key_provider=_early_remote_key,
+                    mobile_status_provider=_early_mobile_status,
+                    start_step=1,
+                )
+                if not wiz.exec():
+                    sys.exit(0)
+                continue
+            break
+
         self._win = MainWindow(face_path)
         self.root = _RootShim(self._app)
         if self._win._overlay:

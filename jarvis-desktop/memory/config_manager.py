@@ -2,51 +2,75 @@ import json
 import sys
 from pathlib import Path
 
-from core.paths import app_dir, user_config_path
+from core.paths import app_dir, atomic_write_json, settings_path, user_config_path
 
 def get_base_dir() -> Path:
     return app_dir()
 
-BASE_DIR    = get_base_dir()
-CONFIG_DIR  = BASE_DIR / "config"
-CONFIG_FILE = CONFIG_DIR / "api_keys.json"
+BASE_DIR      = get_base_dir()
+CONFIG_DIR    = BASE_DIR / "config"
+CONFIG_FILE   = CONFIG_DIR / "api_keys.json"
+SETTINGS_FILE = settings_path()
 
 def _active_config_file() -> Path:
     return user_config_path()
 
+def _active_settings_file() -> Path:
+    return settings_path()
+
 def ensure_config_dir() -> None:
     _active_config_file().parent.mkdir(parents=True, exist_ok=True)
+    _active_settings_file().parent.mkdir(parents=True, exist_ok=True)
 
 def config_exists() -> bool:
     return _active_config_file().exists()
 
-def save_api_keys(gemini_api_key: str) -> None:
-    cfg_file = _active_config_file()
-    cfg_file.parent.mkdir(parents=True, exist_ok=True)
-
-    data: dict = {}
-    if cfg_file.exists():
-        try:
-            data = json.loads(cfg_file.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
-
-    data["gemini_api_key"] = gemini_api_key.strip()
-
-    cfg_file.write_text(
-        json.dumps(data, indent=2),
-        encoding="utf-8"
-    )
-
-def load_api_keys() -> dict:
-    cfg_file = _active_config_file()
-    if not cfg_file.exists():
+def _read_json_safe(path: Path) -> dict:
+    if not path.exists():
         return {}
     try:
-        return json.loads(cfg_file.read_text(encoding="utf-8"))
-    except Exception as e:
-        print(f"❌ Failed to load api_keys.json: {e}")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
         return {}
+
+def load_settings() -> dict:
+    """Load canonical settings from ``settings.json``, falling back to legacy keys
+    in ``api_keys.json`` so upgrades from v1.0.0 preserve existing preferences."""
+    merged: dict = {}
+    # Legacy fallbacks (lowest priority first)
+    merged.update(_read_json_safe(CONFIG_FILE))
+    active_api = _active_config_file()
+    if active_api != CONFIG_FILE:
+        merged.update(_read_json_safe(active_api))
+    # Canonical settings.json (highest priority)
+    merged.update(_read_json_safe(_active_settings_file()))
+    return merged
+
+def _save_setting(key: str, value) -> None:
+    """Atomically persist a single setting key to ``settings.json`` immediately."""
+    sf = _active_settings_file()
+    data = _read_json_safe(sf)
+    data[key] = bool(value) if isinstance(value, bool) else value
+    atomic_write_json(sf, data, indent=2)
+
+def _patch_settings(**fields) -> None:
+    """Atomically persist multiple setting keys to ``settings.json`` immediately."""
+    sf = _active_settings_file()
+    data = _read_json_safe(sf)
+    data.update(fields)
+    atomic_write_json(sf, data, indent=2)
+
+def save_api_keys(gemini_api_key: str, verified: bool | None = None) -> None:
+    cfg_file = _active_config_file()
+    data = _read_json_safe(cfg_file)
+    data["gemini_api_key"] = gemini_api_key.strip()
+    if verified is not None:
+        data["gemini_api_key_verified"] = bool(verified)
+    atomic_write_json(cfg_file, data, indent=2)
+
+def load_api_keys() -> dict:
+    return _read_json_safe(_active_config_file())
 
 def get_gemini_key() -> str | None:
     return load_api_keys().get("gemini_api_key")
@@ -58,26 +82,20 @@ def is_configured() -> bool:
 
 def get_assistant_name() -> str:
     """Return the configured assistant name, or 'JARVIS' if not set."""
-    return load_api_keys().get("assistant_name", "JARVIS") or "JARVIS"
+    return load_settings().get("assistant_name", "JARVIS") or "JARVIS"
 
 
 def get_user_name() -> str:
     """Return the configured user name for addressing."""
-    return load_api_keys().get("user_name", "")
+    return load_settings().get("user_name", "")
 
 
 def save_assistant_config(assistant_name: str, user_name: str) -> None:
-    """Persist assistant name and user name to config."""
-    ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
-    data["assistant_name"] = assistant_name.strip() or "JARVIS"
-    data["user_name"] = user_name.strip()
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    """Persist assistant name and user name to settings.json atomically."""
+    _patch_settings(
+        assistant_name=(assistant_name.strip() or "JARVIS"),
+        user_name=user_name.strip(),
+    )
 
 
 # ── Assistant voice ──────────────────────────────────────────────────────────
@@ -90,115 +108,78 @@ DEFAULT_VOICE    = "Charon"
 def get_voice() -> str:
     """Return the configured Live voice, falling back to the default if unset
     or if the stored value is not a voice we recognise."""
-    v = load_api_keys().get("voice_name", DEFAULT_VOICE) or DEFAULT_VOICE
+    v = load_settings().get("voice_name", DEFAULT_VOICE) or DEFAULT_VOICE
     return v if v in AVAILABLE_VOICES else DEFAULT_VOICE
 
 
 def save_voice(voice_name: str) -> None:
     """Persist the chosen Live voice. Unknown names collapse to the default so a
     bad value can never reach the API and break the session."""
-    ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
     v = (voice_name or "").strip()
-    data["voice_name"] = v if v in AVAILABLE_VOICES else DEFAULT_VOICE
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _save_setting("voice_name", v if v in AVAILABLE_VOICES else DEFAULT_VOICE)
 
 
 def get_wake_word_enabled() -> bool:
     """Whether local wake-word gating is on (assistant sleeps until 'Hey Jarvis')."""
-    return load_api_keys().get("wake_word_enabled", False)
+    return bool(load_settings().get("wake_word_enabled", False))
 
 
 def save_wake_word_enabled(enabled: bool) -> None:
-    ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
-    data["wake_word_enabled"] = bool(enabled)
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _save_setting("wake_word_enabled", bool(enabled))
 
 
 def get_push_to_talk_enabled() -> bool:
     """Hold-a-key-to-speak. When on, the mic is closed unless the chord is held."""
-    return load_api_keys().get("push_to_talk_enabled", False)
+    return bool(load_settings().get("push_to_talk_enabled", False))
 
 
 def save_push_to_talk_enabled(enabled: bool) -> None:
-    _save_flag("push_to_talk_enabled", enabled)
+    _save_setting("push_to_talk_enabled", bool(enabled))
 
 
 def get_dynamic_island_enabled() -> bool:
     """Whether the floating PC Dynamic Island overlay is enabled."""
-    return bool(load_api_keys().get("dynamic_island_enabled", False))
+    return bool(load_settings().get("dynamic_island_enabled", False))
 
 
 def save_dynamic_island_enabled(enabled: bool) -> None:
-    _patch_config(dynamic_island_enabled=bool(enabled))
+    _save_setting("dynamic_island_enabled", bool(enabled))
 
 
 HUD_STYLES = ("face", "core")
 
 
 def get_hud_style() -> str:
-    """Which centrepiece the HUD draws: the animated head, or the reactor core.
-
-    Taste, not capability — both render in the same software painter and cost
-    about the same. Defaults to the head because that is what MARK LIV shipped
-    with; anyone who preferred the older look can switch back in ⚙ and the
-    choice survives a restart.
-    """
-    v = str(load_api_keys().get("hud_style", "face")).strip().lower()
+    """Which centrepiece the HUD draws: the animated head, or the reactor core."""
+    v = str(load_settings().get("hud_style", "face")).strip().lower()
     return v if v in HUD_STYLES else "face"
 
 
 def save_hud_style(style: str) -> None:
     s = str(style or "").strip().lower()
-    _save_flag("hud_style", s if s in HUD_STYLES else "face")
+    _save_setting("hud_style", s if s in HUD_STYLES else "face")
+
+
+def get_ui_color() -> str:
+    return str(load_settings().get("ui_color", "") or "").strip().lower()
+
+
+def save_ui_color(color: str) -> None:
+    _save_setting("ui_color", str(color or "").strip().lower())
 
 
 # ── Live-session tuning ──────────────────────────────────────────────────────
-# Everything here is optional and has a working default, so an untouched
-# config behaves exactly like a configured one. Each value is also a way out:
-# if a future model dislikes one of these, set it back and nothing else changes.
 
 def get_thinking_enabled() -> bool:
-    """Whether the Live model may spend tokens thinking before it answers.
-
-    Off by default. A voice assistant is judged on how fast it starts talking,
-    and the reasoning that actually needs deliberation in this app is delegated
-    to the planning tools, which run on a separate non-Live model.
-    """
-    return bool(load_api_keys().get("thinking_enabled", False))
+    return bool(load_settings().get("thinking_enabled", False))
 
 
 def save_thinking_enabled(enabled: bool) -> None:
-    _save_flag("thinking_enabled", enabled)
+    _save_setting("thinking_enabled", bool(enabled))
 
 
 def get_turn_tuning() -> dict:
-    """How eagerly the server decides you have stopped speaking.
-
-    OFF by default, and that default was earned. Cutting turns shorter looks
-    like a free speed win and is not: proactive audio has to judge whether an
-    utterance was even addressed to the assistant, and a turn clipped early
-    gives it less to judge, so it stays quiet — and the reply to your first
-    sentence only arrives once your second one has given it enough context.
-    That reads as the assistant being a turn behind, which is far worse than
-    the fraction of a second the tuning saves.
-
-    Turn it on with "turn_tuning": {"enabled": true} if your own microphone and
-    speaking pace suit it. `silence_ms` is the one that is felt: the pause the
-    server sits through before accepting your turn is over.
-    """
-    cfg = load_api_keys().get("turn_tuning")
+    cfg = load_settings().get("turn_tuning")
     cfg = cfg if isinstance(cfg, dict) else {}
 
     def _int(key, default, lo, hi):
@@ -211,165 +192,96 @@ def get_turn_tuning() -> dict:
         "enabled":    bool(cfg.get("enabled", False)),
         "silence_ms": _int("silence_ms", 550, 200, 3000),
         "prefix_ms":  _int("prefix_ms", 150, 0, 1000),
-        # "high" = quicker to decide speech has ended.
         "end_sensitivity":   str(cfg.get("end_sensitivity", "high")).lower(),
         "start_sensitivity": str(cfg.get("start_sensitivity", "default")).lower(),
     }
 
 
 def save_turn_tuning(values: dict) -> None:
-    ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    sf = _active_settings_file()
+    data = _read_json_safe(sf)
     cur = data.get("turn_tuning")
     cur = dict(cur) if isinstance(cur, dict) else {}
     cur.update(values or {})
     data["turn_tuning"] = cur
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    atomic_write_json(sf, data, indent=2)
 
 
 def get_proactive_audio_enabled() -> bool:
-    """Whether the model gets to decide an utterance was not aimed at it and
-    stay quiet.
-
-    On by default — it is what stops the assistant answering the room. But it
-    is also the first thing to switch off if replies ever seem to arrive a turn
-    late: what looks like lag is usually the model having judged your previous
-    sentence as not addressed to it, and only changing its mind once the next
-    one arrives.
-    """
-    return bool(load_api_keys().get("proactive_audio", True))
+    return bool(load_settings().get("proactive_audio", True))
 
 
 def save_proactive_audio_enabled(enabled: bool) -> None:
-    _save_flag("proactive_audio", enabled)
+    _save_setting("proactive_audio", bool(enabled))
 
 
 MEDIA_RESOLUTIONS = ("default", "low", "medium", "high")
 
 
 def get_media_resolution() -> str:
-    """How finely the model tokenises the screenshots and camera frames it is
-    sent. 'medium' keeps on-screen text readable at a fraction of the tokens a
-    full-resolution frame costs; 'low' is cheaper still but starts losing small
-    text, which is most of what screen captures are for."""
-    v = str(load_api_keys().get("media_resolution", "medium")).strip().lower()
+    v = str(load_settings().get("media_resolution", "medium")).strip().lower()
     return v if v in MEDIA_RESOLUTIONS else "medium"
 
 
 def save_media_resolution(value: str) -> None:
     v = str(value or "").strip().lower()
-    _save_flag("media_resolution", v if v in MEDIA_RESOLUTIONS else "medium")
+    _save_setting("media_resolution", v if v in MEDIA_RESOLUTIONS else "medium")
 
 
 def _save_flag(key: str, value) -> None:
-    """Read-modify-write one key without disturbing the rest of the config."""
-    ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
-    data[key] = bool(value) if isinstance(value, bool) else value
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    """Persist one flag atomically to settings.json."""
+    _save_setting(key, value)
 
 
 def get_brief_enabled() -> bool:
-    return load_api_keys().get("morning_brief_enabled", True)
+    return bool(load_settings().get("morning_brief_enabled", True))
 
 
 def save_brief_enabled(enabled: bool) -> None:
-    ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
-    data["morning_brief_enabled"] = enabled
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _save_setting("morning_brief_enabled", bool(enabled))
 
-
-# ── Audio devices ────────────────────────────────────────────────────────────
-# Stored as device NAMES, not sounddevice indices. Indices shift every time a
-# USB device is plugged in or removed, so a saved index silently starts pointing
-# at a different microphone. The empty string means "system default", which is
-# both the factory setting and what an unresolvable saved device falls back to —
-# so unplugging a headset degrades to the built-in speakers instead of crashing.
 
 def _patch_config(**fields) -> None:
-    """Read-modify-write one or more keys in api_keys.json.
-
-    Every setter in this file open-coded this. Collapsing it here means a new
-    setting is one line, and there is one place where a corrupt config file is
-    handled instead of nine."""
-    ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
-    data.update(fields)
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    """Persist one or more settings atomically to settings.json."""
+    _patch_settings(**fields)
 
 
 def get_input_device() -> str:
     """Microphone device name, or '' for the system default."""
-    return (load_api_keys().get("input_device", "") or "").strip()
+    return (load_settings().get("input_device", "") or "").strip()
 
 
 def save_input_device(name: str) -> None:
-    _patch_config(input_device=(name or "").strip())
+    _save_setting("input_device", (name or "").strip())
 
 
 def get_output_device() -> str:
     """Speaker device name, or '' for the system default."""
-    return (load_api_keys().get("output_device", "") or "").strip()
+    return (load_settings().get("output_device", "") or "").strip()
 
 
 def save_output_device(name: str) -> None:
-    _patch_config(output_device=(name or "").strip())
+    _save_setting("output_device", (name or "").strip())
 
 
 def get_plugin_enabled(plugin_name: str) -> bool:
     """Plugins are enabled by default the moment they're discovered (opt-out model)."""
-    return load_api_keys().get("plugins_enabled", {}).get(plugin_name, True)
+    return bool((load_settings().get("plugins_enabled") or {}).get(plugin_name, True))
 
 
-# ── Per-plugin settings ("tokens" / connection details) ───────────────────────
-# Generic store so a plugin can declare its own config fields (PLUGIN_SETTINGS)
-# and the settings UI renders + persists them WITHOUT any core edit — keeping the
-# drop-in model intact. Values live under plugin_config[<namespace>][<key>].
-# A namespace defaults to the plugin name, but a suite of plugins (e.g. the
-# several printer plugins) can share ONE namespace.
 def get_plugin_config(namespace: str) -> dict:
-    """All stored values for a namespace (empty dict if none set yet)."""
-    cfg = load_api_keys().get("plugin_config")
+    cfg = load_settings().get("plugin_config")
     val = cfg.get(namespace) if isinstance(cfg, dict) else None
     return dict(val) if isinstance(val, dict) else {}
 
 
 def get_plugin_setting(namespace: str, key: str, default=None):
-    """A single value from a namespace, or `default` if unset."""
     return get_plugin_config(namespace).get(key, default)
 
 
 def save_plugin_config(namespace: str, values: dict) -> None:
-    """Merge `values` into a namespace's stored config (read-modify-write, like
-    every other helper here). Only the provided keys are touched."""
-    ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    sf = _active_settings_file()
+    data = _read_json_safe(sf)
     pc = data.get("plugin_config")
     if not isinstance(pc, dict):
         pc = {}
@@ -379,20 +291,15 @@ def save_plugin_config(namespace: str, values: dict) -> None:
     cur.update(values)
     pc[namespace] = cur
     data["plugin_config"] = pc
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    atomic_write_json(sf, data, indent=2)
 
 
 def save_plugin_enabled(plugin_name: str, enabled: bool) -> None:
-    ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    sf = _active_settings_file()
+    data = _read_json_safe(sf)
     plugins_cfg = data.get("plugins_enabled")
     if not isinstance(plugins_cfg, dict):
         plugins_cfg = {}
-    plugins_cfg[plugin_name] = enabled
+    plugins_cfg[plugin_name] = bool(enabled)
     data["plugins_enabled"] = plugins_cfg
-    CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    atomic_write_json(sf, data, indent=2)
