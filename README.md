@@ -2,7 +2,7 @@
 
 **Cross-Platform Personal AI Assistant — Windows Desktop + Android Companion**
 
-Built and maintained by **Vivek ([`@vicky0420`](https://github.com/vicky0420))**
+Built and maintained by **Vicky Konkati ([`@vicky0420`](https://github.com/vicky0420))**
 
 ---
 
