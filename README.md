@@ -40,7 +40,7 @@ powershell -ExecutionPolicy Bypass -File .\setup_all.ps1
 
 ---
 
-## Hi, I'm Vivek
+## Hi, I'm Vicky Konkati
 
 I built **J.A.R.V.I.S** to turn my Windows PC and Android phone into a single, seamless voice-first workspace — fast enough for everyday automation, lightweight enough to run on my own hardware, and accessible anywhere over Tailscale.
 
@@ -96,3 +96,4 @@ J.A.R.V.I.S evolved step by step from a simple desktop script into a tightly con
 
 **Vivek (`vicky0420`)**
 GitHub: [https://github.com/vicky0420/JARVIS](https://github.com/vicky0420/JARVIS)
+Instagram: (https://www.instagram.com/vicky_konkati_04/?__pwa=1)
