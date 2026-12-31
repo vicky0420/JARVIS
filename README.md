@@ -16,11 +16,12 @@ You don't have to install Python, PyInstaller, Tailscale, or ADB manually — le
 3. **Open a new chat** in Antigravity and paste this exact prompt:
 
 ```text
-Clone https://github.com/vicky0420/JARVIS to my Windows PC and run .\setup_all.ps1 in PowerShell to:
-1. Install and launch Tailscale on both my PC and my USB-connected Android phone.
-2. Create a Python virtual environment, install requirements.txt, build dist\J.A.R.V.I.S\J.A.R.V.I.S.exe, and add a J.A.R.V.I.S shortcut on my Desktop.
-3. Install releases\J.A.R.V.I.S Mobile.apk onto my Android phone via ADB.
-4. Launch J.A.R.V.I.S on both devices and guide me through signing in, verifying my Gemini API key, and scanning the QR pairing code.
+Clone https://github.com/vicky0420/JARVIS to my Windows PC and set up the **latest available release** (`releases/latest`) across both my PC and Android phone:
+1. Fetch the **latest GitHub Release** from `https://github.com/vicky0420/JARVIS/releases/latest` (via the GitHub Releases API) and download the newest `J.A.R.V.I.S-Setup.exe` and `J.A.R.V.I.S Mobile.apk` assets (always pick the latest version available, ignoring older release versions).
+2. Install and launch Tailscale on both my Windows PC and my USB-connected Android phone.
+3. Run the downloaded latest `J.A.R.V.I.S-Setup.exe` installer on my Windows PC (or run `.\setup_all.ps1` if setting up from source) and add a **J.A.R.V.I.S** shortcut on my Desktop.
+4. Install the downloaded latest `J.A.R.V.I.S Mobile.apk` onto my USB-connected Android phone via ADB (`adb install -r`).
+5. Launch J.A.R.V.I.S on both devices and guide me through signing in, verifying my Gemini API key, and scanning the QR pairing code.
 ```
 
 4. **Approve the commands** Antigravity asks to run, then simply:
