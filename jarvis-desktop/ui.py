@@ -105,27 +105,27 @@ _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
 
 class C:
-    BG        = "#00060a"
-    PANEL     = "#010d14"
-    PANEL2    = "#010f18"
-    BORDER    = "#0d3347"
-    BORDER_B  = "#1a5c7a"
-    BORDER_A  = "#0f4060"
-    PRI       = "#00d4ff"
-    PRI_DIM   = "#007a99"
-    PRI_GHO   = "#001f2e"
-    ACC       = "#ff6b00"
-    ACC2      = "#ffcc00"
-    GREEN     = "#00ff88"
-    GREEN_D   = "#00aa55"
-    RED       = "#ff3355"
-    MUTED_C   = "#ff3366"
-    TEXT      = "#8ffcff"
-    TEXT_DIM  = "#3a8a9a"
-    TEXT_MED  = "#5ab8cc"
-    WHITE     = "#d8f8ff"
-    DARK      = "#000d14"
-    BAR_BG    = "#011520"
+    BG        = "#090d16"
+    PANEL     = "#0f172a"
+    PANEL2    = "#111c33"
+    BORDER    = "#24344d"
+    BORDER_B  = "#38bdf8"
+    BORDER_A  = "#1e2e47"
+    PRI       = "#00e5ff"
+    PRI_DIM   = "#0ea5e9"
+    PRI_GHO   = "#101a2e"
+    ACC       = "#38bdf8"
+    ACC2      = "#ffb300"
+    GREEN     = "#22c55e"
+    GREEN_D   = "#15803d"
+    RED       = "#ff3b30"
+    MUTED_C   = "#ff3b30"
+    TEXT      = "#e2e8f0"
+    TEXT_DIM  = "#64748b"
+    TEXT_MED  = "#94a3b8"
+    WHITE     = "#f8fafc"
+    DARK      = "#090d16"
+    BAR_BG    = "#1e293b"
 
 
 # Keys tied to the accent colour — status colours (ACC, GREEN, RED…) stay fixed
@@ -441,8 +441,32 @@ class HudCanvas(QWidget):
             from memory.config_manager import get_hud_style
             self.hud_style = get_hud_style()
         except Exception:
-            self.hud_style = "face"
+            self.hud_style = "core"
         self._core_phase = 0.0
+        # Smoothly interpolated 4-state Neural Voice Sphere parameters
+        self._ns_r = 0.0
+        self._ns_g = 229.0
+        self._ns_b = 255.0
+        self._ns_r2 = 56.0
+        self._ns_g2 = 189.0
+        self._ns_b2 = 248.0
+        self._ns_alpha = 1.0
+        self._ns_scale = 1.0
+        self._ns_speed = 1.0
+        self._ns_freq = 4.0
+        self._ns_ribbon = 1.0
+        self._ns_spin = 0.0
+        rng = random.Random(42)
+        self._ns_particles = [
+            (
+                rng.uniform(0.0, math.tau),
+                rng.uniform(0.92, 1.38),
+                rng.uniform(0.18, 0.58) * rng.choice((-1.0, 1.0)),
+                rng.uniform(1.3, 3.0),
+                rng.uniform(0.35, 0.95),
+            )
+            for _ in range(52)
+        ]
 
         self._tick       = 0
         self._scale      = 1.0
@@ -616,6 +640,7 @@ class HudCanvas(QWidget):
         # a rate that changes with state jumps the rings the instant JARVIS
         # starts talking. Same lesson the head's sway taught.
         self._core_phase += min(0.10, max(0.0, dt))
+        self._ns_spin += min(0.10, max(0.0, dt)) * self._ns_speed
 
         if self._avatar is not None and self.hud_style == "face":
             self._avatar.step(dt, amp, speaking=self.speaking,
@@ -705,251 +730,285 @@ class HudCanvas(QWidget):
             return qcol(C.PRI), qcol(C.GREEN)
         return qcol(C.PRI), qcol(C.PRI_DIM)
 
+    def set_state(self, state: str) -> None:
+        """Public API: transition the Neural Voice Sphere across the 4 live states."""
+        norm = str(state or "LISTENING").upper()
+        if norm in ("MIC_OFF", "MUTED"):
+            self.muted = True
+            self.speaking = False
+            self.state = "MIC_OFF"
+        else:
+            self.muted = False
+            self.speaking = (norm == "SPEAKING")
+            self.state = norm
+        self.update()
+
+    def set_audio_level(self, level: float) -> None:
+        """Public API: feed real-time mic/TTS audio amplitude (0.0–1.0)."""
+        lv = max(0.0, min(1.0, float(level)))
+        if lv > self._live_amp:
+            self._live_amp = lv
+
+    def _neural_target(self):
+        """Return target (c1, c2, alpha, scale, speed, freq, ribbon_amp, pill_text, is_muted)."""
+        if self.muted or self.state in ("MIC_OFF", "MUTED"):
+            return (
+                (255, 59, 48), (220, 38, 38),
+                0.92, 0.86, 0.30, 2.0, 0.04,
+                "MIC OFF", True,
+            )
+        if self.state in ("THINKING", "PROCESSING"):
+            return (
+                (255, 179, 0), (250, 204, 21),
+                1.00, 1.03, 2.30, 6.2, 1.15,
+                "THINKING", False,
+            )
+        if self.state == "SLEEPING":
+            return (
+                (0, 229, 255), (56, 189, 248),
+                0.25, 0.96, 0.22, 2.5, 0.10,
+                "SLEEPING", False,
+            )
+        if self.speaking:
+            return (
+                (0, 229, 255), (56, 189, 248),
+                1.00, 1.05, 1.55, 5.2, 1.45,
+                "SPEAKING", False,
+            )
+        return (
+            (0, 229, 255), (56, 189, 248),
+            1.00, 1.00, 1.00, 4.0, 1.00,
+            "LISTENING", False,
+        )
+
     def _paint_core(self, p: QPainter, cx: float, cy: float, r: float,
                     W: float = 0.0, H: float = 0.0):
-        """Draw the reactor at (cx, cy) with outer radius r, using the whole
-        canvas (W x H) for the marks that frame it."""
-        main, acc = self._core_colours()
-        bg = qcol(C.BG)
+        """Render the 60 FPS 4-state Neural Voice Sphere with additive ribbons."""
+        c1, c2, t_alpha, t_scale, t_speed, t_freq, t_rib, _pill, is_muted = self._neural_target()
+        lerp = 0.12
+        self._ns_r += (c1[0] - self._ns_r) * lerp
+        self._ns_g += (c1[1] - self._ns_g) * lerp
+        self._ns_b += (c1[2] - self._ns_b) * lerp
+        self._ns_r2 += (c2[0] - self._ns_r2) * lerp
+        self._ns_g2 += (c2[1] - self._ns_g2) * lerp
+        self._ns_b2 += (c2[2] - self._ns_b2) * lerp
+        self._ns_alpha += (t_alpha - self._ns_alpha) * lerp
+        self._ns_scale += (t_scale - self._ns_scale) * lerp
+        self._ns_speed += (t_speed - self._ns_speed) * lerp
+        self._ns_freq += (t_freq - self._ns_freq) * lerp
+        self._ns_ribbon += (t_rib - self._ns_ribbon) * lerp
+
+        main = QColor(int(self._ns_r), int(self._ns_g), int(self._ns_b))
+        sec = QColor(int(self._ns_r2), int(self._ns_g2), int(self._ns_b2))
+        alpha_k = max(0.08, min(1.0, self._ns_alpha))
         amp = self._amp_disp
-        t = self._core_phase
-        live = (self.speaking or amp > 0.04) and not self.muted
+        t = self._ns_spin
+        sr = r * 0.72 * self._ns_scale * (1.0 + (amp * 0.07 if not is_muted else 0.0))
 
-        def blend(col: QColor, a: float) -> QColor:
-            """Pre-mix onto the background instead of asking Qt to composite.
-            The raster engine's opaque path is several times faster than its
-            translucent one, and everything here is a line or an arc."""
-            k = max(0.0, min(1.0, a))
-            return QColor(int(bg.red()   + (col.red()   - bg.red())   * k),
-                          int(bg.green() + (col.green() - bg.green()) * k),
-                          int(bg.blue()  + (col.blue()  - bg.blue())  * k))
+        def rgba(col: QColor, a: float) -> QColor:
+            return QColor(col.red(), col.green(), col.blue(), int(max(0.0, min(1.0, a * alpha_k)) * 255))
 
-        p.setBrush(Qt.BrushStyle.NoBrush)
-
-        # 1. The atmosphere. One radial gradient doing what a stack of discs did
-        #    badly: a wide, soft body of light that gives the thing presence
-        #    before any detail is read. This single element decides whether the
-        #    HUD looks vast or looks small, so it is drawn first and drawn big.
-        # Concentrated rather than spread: a gradient reaching the outer rim
-        # washes the whole disc a flat dim blue and reads as fog. Ending it at
-        # two thirds leaves it a body of light with somewhere to fall off to,
-        # which is what makes it look lit rather than tinted.
-        lift = 1.0 + 0.55 * amp + (0.18 if self.speaking else 0.0)
+        # 1. Soft atmospheric radial aura glow
+        p.save()
         p.setPen(Qt.PenStyle.NoPen)
-        for gr, a0, a1 in ((r * 0.70, 0.30, 0.0), (r * 0.34, 0.34, 0.0)):
+        for gr, a0 in ((sr * 1.90, 0.16), (sr * 1.32, 0.24), (sr * 0.92, 0.20)):
             g = QRadialGradient(cx, cy, gr)
-            g.setColorAt(0.00, blend(main, min(0.95, a0 * lift)))
-            g.setColorAt(0.45, blend(main, min(0.95, a0 * lift * 0.52)))
-            g.setColorAt(0.78, blend(main, min(0.95, a0 * lift * 0.18)))
-            g.setColorAt(1.00, blend(main, a1))
+            g.setColorAt(0.0, rgba(main, a0 * (1.0 + amp * 0.45)))
+            g.setColorAt(0.55, rgba(sec, a0 * 0.38))
+            g.setColorAt(1.0, QColor(0, 0, 0, 0))
             p.setBrush(QBrush(g))
             p.drawEllipse(QRectF(cx - gr, cy - gr, gr * 2, gr * 2))
-        p.setBrush(Qt.BrushStyle.NoBrush)
 
-        # 2. Frame marks at the corners of the whole canvas, not of the circle.
-        #    They are what set the scale: the eye reads the reactor as filling
-        #    the room rather than sitting in the middle of it.
-        if W > 40 and H > 40:
-            m, arm = min(W, H) * 0.035, min(W, H) * 0.055
-            p.setPen(QPen(blend(main, 0.45), 1.4))
-            for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
-                x = cx + sx * (W / 2 - m)
-                y = cy + sy * (H / 2 - m)
-                p.drawLine(QLineF(x, y, x - sx * arm, y))
-                p.drawLine(QLineF(x, y, x, y - sy * arm))
-
-        # 3. Crosshair across the full canvas, broken around the core so it
-        #    frames the reactor rather than crossing it.
-        p.setPen(QPen(blend(main, 0.16), 1))
-        gap = r * 0.62
-        if W > 40:
-            p.drawLine(QLineF(cx - W / 2, cy, cx - gap, cy))
-            p.drawLine(QLineF(cx + gap, cy, cx + W / 2, cy))
-        if H > 40:
-            p.drawLine(QLineF(cx, cy - H / 2, cx, cy - gap))
-            p.drawLine(QLineF(cx, cy + gap, cx, cy + H / 2))
-
-        # 4. Two thin outer circles. Sparse on purpose — a dense ring reads as a
-        #    grey band at this size, and restraint is what made the original
-        #    look expensive.
-        for rr, a in ((1.00, 0.34), (0.93, 0.16)):
-            rad = r * rr
-            p.setPen(QPen(blend(main, a), 1))
-            p.drawEllipse(QRectF(cx - rad, cy - rad, rad * 2, rad * 2))
-
-        # 5. Long, sparse graduations: 24 majors reaching well in from the rim,
-        #    with shorter minors between them.
-        major, minor = [], []
-        for i in range(72):
-            a = math.radians(i * 5.0)
-            ca, sa = math.cos(a), math.sin(a)
-            if i % 3 == 0:
-                major.append(QLineF(cx + ca * r * 0.885, cy + sa * r * 0.885,
-                                    cx + ca * r * 0.985, cy + sa * r * 0.985))
+        # 2. Outer calibrated precision tick ring
+        tick_r = sr * 1.12
+        ticks_major, ticks_minor = [], []
+        for i in range(96):
+            ang = math.radians(i * (360.0 / 96.0)) + t * 0.06
+            ca, sa = math.cos(ang), math.sin(ang)
+            if i % 8 == 0:
+                ticks_major.append(QLineF(
+                    cx + ca * (tick_r - 7), cy + sa * (tick_r - 7),
+                    cx + ca * (tick_r + 2), cy + sa * (tick_r + 2),
+                ))
             else:
-                minor.append(QLineF(cx + ca * r * 0.945, cy + sa * r * 0.945,
-                                    cx + ca * r * 0.985, cy + sa * r * 0.985))
-        p.setPen(QPen(blend(main, 0.42), 1.3))
-        p.drawLines(major)
-        p.setPen(QPen(blend(main, 0.18), 1))
-        p.drawLines(minor)
+                ticks_minor.append(QLineF(
+                    cx + ca * (tick_r - 3), cy + sa * (tick_r - 3),
+                    cx + ca * tick_r, cy + sa * tick_r,
+                ))
+        p.setPen(QPen(rgba(main, 0.28), 1.2))
+        p.drawLines(ticks_major)
+        p.setPen(QPen(rgba(sec, 0.13), 1.0))
+        p.drawLines(ticks_minor)
 
-        # 6. Sweeping arcs. Long spans, not dashes — the original's grandeur
-        #    came from a few big strokes. Speed is the state: idle drifts,
-        #    thinking hurries, speaking runs.
-        rate = 1.0 + (1.9 if self.state in ("THINKING", "PROCESSING") else 0.0) \
-                   + (1.2 if self.speaking else 0.0)
-        for k, (rr, span, count, dirn, col, a, wid) in enumerate((
-                (0.955, 118, 2, +1, acc,  0.75, 2.0),
-                (0.845, 82,  3, -1, main, 0.38, 1.3),
-                (0.760, 150, 1, +1, acc,  0.45, 1.6),
-                (0.660, 64,  4, -1, main, 0.26, 1.1),
-                (0.545, 128, 2, +1, main, 0.30, 1.2))):
-            rad = r * rr
-            p.setPen(QPen(blend(col, a), wid))
+        # 3. Delicate counter-rotating orbital arcs
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for rr, span, count, dirn, col, a, wid in (
+            (1.19, 88, 2, +1, main, 0.38, 1.3),
+            (1.06, 62, 3, -1, sec, 0.28, 1.1),
+        ):
+            rad = sr * rr
             box = QRectF(cx - rad, cy - rad, rad * 2, rad * 2)
-            base = (t * rate * (9 + k * 6) * dirn) % 360.0
-            for sgm in range(count):
-                p.drawArc(box, int((base + sgm * (360.0 / count)) * 16),
-                          int(span * 16))
+            base_deg = math.degrees(t * 0.25 * dirn) % 360.0
+            p.setPen(QPen(rgba(col, a), wid))
+            for k in range(count):
+                p.drawArc(box, int((base_deg + k * (360.0 / count)) * 16), int(span * 16))
 
-        # 7. The voice, as a ring of graduations that grow with it. Kept out at
-        #    a wide radius so it never crowds the middle.
-        n = 60
-        ring = r * 0.415
-        spikes = []
-        for i in range(n):
-            a = math.radians(i * (360.0 / n))
-            ca, sa = math.cos(a), math.sin(a)
-            wob = 0.5 + 0.5 * math.sin(t * 2.3 + i * 0.42)
-            idle = 0.018 + 0.012 * math.sin(t * 1.2 + i * 0.7)
-            h = r * (idle + (amp * 0.20 * wob if live else 0.0))
-            spikes.append(QLineF(cx + ca * ring, cy + sa * ring,
-                                 cx + ca * (ring + h), cy + sa * (ring + h)))
-        p.setPen(QPen(blend(acc if live else main, 0.25 + 0.5 * amp), 1.6))
-        p.drawLines(spikes)
+        # 4. Four layered harmonic sine-wave ribbons (additive blending)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+        steps = 128
+        freq_base = self._ns_freq
+        ribbon_specs = (
+            (0.96, 1.0,  0.00, 1.00, main, 0.78, 2.2),
+            (0.92, -1.25, 1.45, 0.85, sec,  0.62, 1.8),
+            (0.88, 0.85, 2.75, 0.70, main, 0.48, 1.4),
+            (1.01, -0.70, 3.90, 0.55, sec,  0.34, 1.2),
+        )
+        for base_ratio, spd_mul, ph, amp_mul, col, a, wid in ribbon_specs:
+            path = QPainterPath()
+            disp_scale = (0.045 + amp * 0.14) * amp_mul * (0.20 if is_muted else 1.0)
+            for i in range(steps + 1):
+                u = (i / steps) * math.tau
+                wave = (
+                    math.sin(u * round(freq_base) + t * spd_mul * 1.4 + ph) * 0.65
+                    + math.cos(u * (round(freq_base) + 2) - t * spd_mul * 1.9 + ph * 0.7) * 0.35
+                )
+                rr = sr * (base_ratio + wave * disp_scale)
+                px = cx + math.cos(u) * rr
+                py = cy + math.sin(u) * rr
+                if i == 0:
+                    path.moveTo(px, py)
+                else:
+                    path.lineTo(px, py)
+            path.closeSubpath()
+            # Outer soft glow pass
+            p.setPen(QPen(rgba(col, a * 0.30), wid + 4.5))
+            p.drawPath(path)
+            # Crisp luminous ribbon pass
+            p.setPen(QPen(rgba(col, a), wid))
+            p.drawPath(path)
 
-        # 8. The inner ring the name sits in.
-        inner = r * 0.355
-        p.setPen(QPen(blend(acc, 0.30 + 0.45 * amp), 1.5))
-        p.drawEllipse(QRectF(cx - inner, cy - inner, inner * 2, inner * 2))
+        # 5. Orbiting glowing micro-particles (~52)
+        p.setPen(Qt.PenStyle.NoPen)
+        for ang0, r_mul, spd, sz, br in self._ns_particles:
+            ang = ang0 + t * spd * 0.38
+            wob = math.sin(t * 1.3 + ang0 * 3.0) * 0.04
+            pr = sr * (r_mul + wob + (amp * 0.06 if not is_muted else 0.0))
+            px = cx + math.cos(ang) * pr
+            py = cy + math.sin(ang) * pr
+            dot_col = sec if (int(ang0 * 10) % 2 == 0) else main
+            p.setBrush(QBrush(rgba(dot_col, 0.20 * br)))
+            p.drawEllipse(QRectF(px - sz * 2.1, py - sz * 2.1, sz * 4.2, sz * 4.2))
+            p.setBrush(QBrush(rgba(QColor(235, 250, 255), 0.75 * br)))
+            p.drawEllipse(QRectF(px - sz * 0.55, py - sz * 0.55, sz * 1.1, sz * 1.1))
 
-        # 9. The name, sized from the string rather than from the radius alone:
-        #    "J.A.R.V.I.S" and a name someone renamed to "MAX" are very
-        #    different widths, and a fixed fraction of r spills one of them past
-        #    the ring it is supposed to sit inside.
-        name = self._assistant_name or ""
-        if name:
-            space = max(1.0, r * 0.018)
-            fsz = max(8, int(min(r * 0.105,
-                                 (inner * 1.75) / max(1, len(name)) * 1.6 - space)))
-            f = QFont("Courier New", fsz, QFont.Weight.Bold)
-            f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, space)
-            p.setFont(f)
-            p.setPen(QPen(blend(qcol(C.WHITE), 0.6 + 0.4 * min(1.0, amp * 2)), 1))
-            p.drawText(QRectF(cx - r, cy - fsz, r * 2, fsz * 2),
-                       Qt.AlignmentFlag.AlignCenter, name)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+        # 6. Dark obsidian center disc with crisp luminous border
+        disc_r = sr * 0.71
+        dg = QRadialGradient(cx, cy, disc_r)
+        dg.setColorAt(0.0, QColor(12, 18, 32, 245))
+        dg.setColorAt(0.82, QColor(9, 13, 22, 248))
+        dg.setColorAt(1.0, rgba(main, 0.22))
+        p.setBrush(QBrush(dg))
+        p.setPen(QPen(rgba(main, 0.35 + amp * 0.30), 1.4))
+        p.drawEllipse(QRectF(cx - disc_r, cy - disc_r, disc_r * 2, disc_r * 2))
+
+        # 7. Crisp glowing J.A.R.V.I.S. center typography
+        name = (self._assistant_name or "J.A.R.V.I.S.").strip()
+        if not name.endswith(".") and name.replace(".", "").upper() == "JARVIS":
+            name = "J.A.R.V.I.S."
+        space = max(1.0, r * 0.016)
+        fsz = max(10, int(min(disc_r * 0.30, (disc_r * 1.72) / max(1, len(name)) * 1.55)))
+        f = QFont("Segoe UI", fsz, QFont.Weight.Bold)
+        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, space)
+        p.setFont(f)
+        # Subtle glow shadow behind text
+        p.setPen(QPen(rgba(main, 0.35 + amp * 0.25), 1))
+        p.drawText(QRectF(cx - disc_r + 1, cy - fsz + 1, disc_r * 2, fsz * 2),
+                   Qt.AlignmentFlag.AlignCenter, name)
+        # Crisp foreground text
+        p.setPen(QPen(QColor(248, 250, 252, int(max(90, 255 * alpha_k))), 1))
+        p.drawText(QRectF(cx - disc_r, cy - fsz, disc_r * 2, fsz * 2),
+                   Qt.AlignmentFlag.AlignCenter, name)
+        p.restore()
 
     def paintEvent(self, _):
         p = QPainter(self)
-        if not p.isActive():      # device not ready (e.g. 0-size during layout) — skip cleanly
+        if not p.isActive():
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillRect(self.rect(), qcol(C.BG))
 
         W, H = self.width(), self.height()
         cx, cy = W / 2, H / 2
         fw = min(W, H)
 
-        # grid dots — blitted from a cached layer; rebuilt only when the size
-        # or the theme's ghost colour changes (so live re-theming still works).
-        _gkey = (W, H, C.PRI_GHO)
-        if self._grid_cache is None or self._grid_key != _gkey:
-            self._grid_cache = self._make_grid(W, H)
-            self._grid_key   = _gkey
-        p.drawPixmap(0, 0, self._grid_cache)
+        # Deep slate-obsidian background with subtle radial center vignette
+        bg_grad = QRadialGradient(cx, cy * 0.92, max(W, H) * 0.72)
+        bg_grad.setColorAt(0.0, QColor("#101a2e"))
+        bg_grad.setColorAt(0.65, QColor("#0b111e"))
+        bg_grad.setColorAt(1.0, QColor("#090d16"))
+        p.fillRect(self.rect(), QBrush(bg_grad))
 
-        # ── holographic head ────────────────────────────────────────────────
-        # Sized to the band between the top of the canvas and the status line,
-        # capped by width, so it fills the HUD at any window size — including
-        # fullscreen — without ever colliding with the status text below.
-        _sy_status = cy + fw * 0.40
+        # Status area at the bottom
+        _sy_status = cy + fw * 0.36
+        _band_t = 12.0
+        _band_h = max(60.0, _sy_status - 18.0 - _band_t)
+        _r = min(W * 0.45, _band_h / 2.0)
+
+        # Draw Neural Voice Sphere (or avatar if explicitly toggled in Settings)
         if self._avatar is not None and self.hud_style == "face":
-            _band_t = 12.0
-            _band_h = max(60.0, _sy_status - 12.0 - _band_t)
             _r_head = min(fw * 0.355, _band_h / (self._avatar.SPAN + 0.08))
             _head_cy = _band_t + (_band_h - self._avatar.SPAN * _r_head) / 2.0 + _r_head
-
             if self.muted:
                 _main = _acc = qcol(C.MUTED_C)
             else:
                 _main = qcol(C.PRI)
-                if self.speaking:
-                    _acc = qcol(C.ACC)
-                elif self.state in ("THINKING", "PROCESSING"):
-                    _acc = qcol(C.ACC2)
-                elif self.state == "LISTENING":
-                    _acc = qcol(C.GREEN)
-                else:
-                    _acc = qcol(C.PRI)
+                _acc = qcol(C.ACC2) if self.state in ("THINKING", "PROCESSING") else qcol(C.PRI)
             self._avatar.paint(p, cx, _head_cy, _r_head, _main, _acc, qcol(C.BG))
-
-        # reactor core — the other centrepiece, and the fallback if the head
-        # could not be built. There is no third path: the old face.png branch
-        # was unreachable (no such file ships) and the bare orb it fell through
-        # to is what this replaces.
         else:
-            _band_t = 12.0
-            _band_h = max(60.0, _sy_status - 12.0 - _band_t)
-            _r = min(W * 0.46, _band_h / 2.0)
             self._paint_core(p, cx, _band_t + _band_h / 2.0, _r, W, _band_h)
 
-        # status text
-        sy = _sy_status
-        if self.muted:
-            txt, col = "⊘  MUTED",     qcol(C.MUTED_C)
-        elif self.speaking:
-            txt, col = "●  SPEAKING",  qcol(C.ACC)
-        elif self.state == "THINKING":
-            sym = "◈" if self._blink else "◇"
-            txt, col = f"{sym}  THINKING",   qcol(C.ACC2)
-        elif self.state == "PROCESSING":
-            sym = "▷" if self._blink else "▶"
-            txt, col = f"{sym}  PROCESSING", qcol(C.ACC2)
-        elif self.state == "LISTENING":
-            sym = "●" if self._blink else "○"
-            txt, col = f"{sym}  LISTENING",  qcol(C.GREEN)
-        else:
-            sym = "●" if self._blink else "○"
-            txt, col = f"{sym}  {self.state}", qcol(C.PRI)
+        # Floating glassmorphic status pill below the sphere
+        c1, c2, _ta, _ts, _tsp, _tf, trib, pill_txt, is_muted = self._neural_target()
+        pill_col = QColor(int(self._ns_r), int(self._ns_g), int(self._ns_b))
+        pill_a = max(0.32, self._ns_alpha)
+        pill_w, pill_h = 138.0, 28.0
+        pill_rect = QRectF(cx - pill_w / 2.0, _sy_status, pill_w, pill_h)
+        p.setBrush(QBrush(QColor(15, 23, 42, 210)))
+        p.setPen(QPen(QColor(pill_col.red(), pill_col.green(), pill_col.blue(), int(185 * pill_a)), 1.2))
+        p.drawRoundedRect(pill_rect, pill_h / 2.0, pill_h / 2.0)
 
-        p.setPen(QPen(col, 1))
-        p.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
-        p.drawText(QRectF(0, sy, W, 26), Qt.AlignmentFlag.AlignCenter, txt)
+        p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        p.setPen(QPen(QColor(pill_col.red(), pill_col.green(), pill_col.blue(), int(245 * pill_a)), 1))
+        p.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, f"●  {pill_txt}")
 
-        # waveform — reacts to the real audio level (mic while listening,
-        # JARVIS's own voice while speaking). Falls back to a gentle idle
-        # ripple when there's no sound. _amp_disp is the smoothed 0–1 level.
-        wy = sy + 30
-        N, bw = 36, 8
-        wx0 = (W - N * bw) / 2
+        # Tapered dual-strand horizontal audio waveform ribbon underneath
+        wy = _sy_status + pill_h + 18.0
+        rw = min(320.0, W * 0.56)
+        rx0 = cx - rw / 2.0
         amp = self._amp_disp
-        mid = (N - 1) / 2.0
-        for i in range(N):
-            if self.muted:
-                hgt, cl = 2, qcol(C.MUTED_C)
-            else:
-                env     = (1.0 - abs(i - mid) / mid) ** 0.7      # center-weighted hump
-                shimmer = 0.55 + 0.45 * math.sin(self._tick * 0.18 + i * 0.7)
-                idle    = 3.0 + 2.0 * math.sin(self._tick * 0.09 + i * 0.6)
-                hgt     = int(max(2, min(24, idle + amp * 22.0 * env * shimmer)))
-                if amp > 0.05:
-                    cl = qcol(C.PRI) if hgt > 12 else qcol(C.PRI_DIM)
+        rib_power = (0.0 if is_muted else (0.14 + amp * 1.15) * trib)
+        samples = 72
+        for strand, (phase, col, a, wid) in enumerate((
+            (0.0, pill_col, 0.85, 2.0),
+            (1.6, QColor(int(self._ns_r2), int(self._ns_g2), int(self._ns_b2)), 0.50, 1.3),
+        )):
+            path = QPainterPath()
+            for i in range(samples + 1):
+                u = i / samples
+                x = rx0 + u * rw
+                env = math.sin(u * math.pi) ** 1.35
+                w = math.sin(u * 20.0 + self._ns_spin * (3.2 + strand) + phase)
+                y = wy + w * (18.0 * rib_power) * env
+                if i == 0:
+                    path.moveTo(x, y)
                 else:
-                    cl = qcol(C.BORDER_B)
-            p.fillRect(QRectF(wx0 + i * bw, wy + 20 - hgt, bw - 1, hgt), cl)
+                    path.lineTo(x, y)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(col.red(), col.green(), col.blue(), int(a * 255 * pill_a)), wid))
+            p.drawPath(path)
 
-        p.end()   # end deterministically so the backing store never flushes an active painter
+        p.end()
 
 class MetricBar(QWidget):
 
@@ -977,9 +1036,9 @@ class MetricBar(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = self.width(), self.height()
 
-        p.setBrush(QBrush(qcol(C.PANEL2)))
-        p.setPen(QPen(qcol(C.BORDER_A), 1))
-        p.drawRoundedRect(QRectF(1, 1, W - 2, H - 2), 4, 4)
+        p.setBrush(QBrush(QColor(15, 23, 42, 185)))
+        p.setPen(QPen(QColor(148, 163, 184, 42), 1))
+        p.drawRoundedRect(QRectF(1, 1, W - 2, H - 2), 9, 9)
 
         bar_h   = 4
         bar_y   = H - bar_h - 5
@@ -4220,9 +4279,10 @@ class MainWindow(QMainWindow):
         lay.addSpacing(6)
         lay.addWidget(self._skills_hdr_btn)
 
-        self._island_toggle_btn = QPushButton("○ Dynamic Island Mode")
+        self._island_toggle_btn = QPushButton("○ Dynamic Island")
         self._island_toggle_btn.setFixedHeight(26)
-        self._island_toggle_btn.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        self._island_toggle_btn.setMinimumWidth(122)
+        self._island_toggle_btn.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
         self._island_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._island_toggle_btn.setToolTip("Toggle floating PC Dynamic Island & Minimize-to-Island animation")
         self._island_toggle_btn.clicked.connect(self._toggle_dynamic_island)
@@ -4421,7 +4481,7 @@ class MainWindow(QMainWindow):
 
         info_panel = QWidget()
         info_panel.setStyleSheet(
-            f"background: {C.PANEL2}; border: 1px solid {C.BORDER}; border-radius: 4px;"
+            "background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 10px;"
         )
         ip_lay = QVBoxLayout(info_panel)
         ip_lay.setContentsMargins(6, 4, 6, 4)
@@ -4448,7 +4508,7 @@ class MainWindow(QMainWindow):
         # Live mobile connection card — uses the existing cyan/yellow HUD theme.
         mobile_panel = QWidget()
         mobile_panel.setStyleSheet(
-            f"background: {C.PANEL2}; border: 1px solid {C.BORDER_A}; border-radius: 4px;"
+            "background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 10px;"
         )
         mobile_lay = QVBoxLayout(mobile_panel)
         mobile_lay.setContentsMargins(6, 5, 6, 5)
@@ -4471,7 +4531,7 @@ class MainWindow(QMainWindow):
         # Gemini API QuotaGuard HUD Card — directly below MOBILE LINK & above AI CORE ACTIVE
         self._quota_panel = QWidget()
         self._quota_panel.setStyleSheet(
-            f"background: {C.PANEL2}; border: 1px solid {C.BORDER_A}; border-radius: 4px;"
+            "background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 10px;"
         )
         q_lay = QVBoxLayout(self._quota_panel)
         q_lay.setContentsMargins(6, 5, 6, 5)
@@ -5962,7 +6022,7 @@ class MainWindow(QMainWindow):
 
         row = QHBoxLayout()
         chk_btn = QPushButton("Check for Updates")
-        inst_btn = QPushButton("Download & Install Update")
+        inst_btn = QPushButton("Download && Install Update")
         inst_btn.setEnabled(bool(self._latest_update_info.get("update_available") and self._latest_update_info.get("download_url")))
         row.addWidget(chk_btn)
         row.addWidget(inst_btn)
@@ -6463,9 +6523,10 @@ class MainWindow(QMainWindow):
         # Display SLEEPING only when explicitly muted; keep HUD live as LISTENING when active
         if norm == "SLEEPING" and self._ready and not getattr(self, "_muted", False):
             norm = "LISTENING"
-        self.hud.state    = norm
-        self.hud.speaking = (norm == "SPEAKING")
-        self.hud.update()
+        if getattr(self, "_muted", False) or norm in ("MUTED", "MIC_OFF"):
+            self.hud.set_state("MIC_OFF")
+        else:
+            self.hud.set_state(norm)
         # Keep the Dynamic Island out of the main HUD's permanent resting LISTENING state;
         # the Island's LISTENING pill is explicitly triggered by wake-word, PTT hold, or VAD.
         if hasattr(self, "_island_bridge"):
@@ -6477,18 +6538,18 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "_island_toggle_btn"):
             return
         if self._island_enabled:
-            self._island_toggle_btn.setText("● Dynamic Island Mode")
+            self._island_toggle_btn.setText("● Dynamic Island")
             self._island_toggle_btn.setStyleSheet(
                 "QPushButton { background: rgba(15, 23, 42, 0.92); color: #22d3ee; "
-                "border: 1px solid rgba(34, 211, 238, 0.75); border-radius: 13px; padding: 0 10px; }"
+                "border: 1px solid rgba(34, 211, 238, 0.75); border-radius: 13px; padding: 0 12px; }"
                 "QPushButton:hover { background: rgba(30, 41, 59, 0.95); }"
             )
         else:
-            self._island_toggle_btn.setText("○ Dynamic Island Mode")
+            self._island_toggle_btn.setText("○ Dynamic Island")
             self._island_toggle_btn.setStyleSheet(
-                f"QPushButton {{ background: transparent; color: {C.TEXT_DIM}; "
-                f"border: 1px solid {C.BORDER}; border-radius: 13px; padding: 0 10px; }}"
-                f"QPushButton:hover {{ color: {C.PRI}; border-color: {C.PRI_DIM}; }}"
+                "QPushButton { background: rgba(15, 23, 42, 0.55); color: #94a3b8; "
+                "border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 13px; padding: 0 12px; }"
+                "QPushButton:hover { color: #00e5ff; border-color: rgba(0, 229, 255, 0.55); }"
             )
 
     def _toggle_dynamic_island(self) -> None:

@@ -150,9 +150,9 @@ HUD_STYLES = ("face", "core")
 
 
 def get_hud_style() -> str:
-    """Which centrepiece the HUD draws: the animated head, or the reactor core."""
-    v = str(load_settings().get("hud_style", "face")).strip().lower()
-    return v if v in HUD_STYLES else "face"
+    """Which centrepiece the HUD draws: the Neural Voice Sphere ('core'), or avatar ('face')."""
+    v = str(load_settings().get("hud_style", "core")).strip().lower()
+    return v if v in HUD_STYLES else "core"
 
 
 def save_hud_style(style: str) -> None:

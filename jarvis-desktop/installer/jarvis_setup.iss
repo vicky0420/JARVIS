@@ -4,7 +4,7 @@
 [Setup]
 AppId={{9F3B2E7A-4D1C-4A8E-B652-1C9D8E7F2A01}
 AppName=J.A.R.V.I.S
-AppVersion=1.0.1
+AppVersion=1.0.2
 AppPublisher=Vivek (vicky0420)
 DefaultDirName={autopf}\J.A.R.V.I.S
 DefaultGroupName=J.A.R.V.I.S
