@@ -461,6 +461,117 @@ def _read(name: str) -> str:
 
 # ── DashboardServer ───────────────────────────────────────────────────────────
 
+def _detect_tailscale_ip() -> str:
+    """Detect this PC's live Tailscale CGNAT IPv4 (100.64.0.0/10) without admin rights."""
+    try:
+        import ipaddress
+        import psutil  # type: ignore
+        cgnat = ipaddress.ip_network("100.64.0.0/10")
+        for addrs in psutil.net_if_addrs().values():
+            for addr in addrs:
+                if addr.family == socket.AF_INET:
+                    try:
+                        if ipaddress.ip_address(addr.address) in cgnat:
+                            return addr.address
+                    except ValueError:
+                        pass
+    except Exception:
+        pass
+    return ""
+
+
+def _find_tailscale_exe() -> str | None:
+    import shutil
+    for cand in (shutil.which("tailscale"), r"C:\Program Files\Tailscale\tailscale.exe"):
+        if cand and Path(cand).exists():
+            return cand
+    return None
+
+
+_TS_URL_CACHE: dict = {"ts": 0.0, "url": "", "notice": ""}
+
+
+def get_mobile_pairing_base_url(port: int = PORT, fallback_ip: str = "", force_refresh: bool = False) -> tuple[str, str]:
+    """Resolve the best HTTPS/HTTP base URL for mobile pairing.
+
+    1. If Tailscale is connected, silently runs ``tailscale serve --bg <port>``
+       and queries ``tailscale status --json`` for ``Self.DNSName``.
+    2. Probes ``https://<pc-name>.<tailnet>.ts.net``. If reachable with valid
+       TLS, returns it so Android trusts Let's Encrypt automatically.
+    3. Otherwise falls back to ``http://<tailscale-ip>:<port>`` and returns a
+       notice with ``https://login.tailscale.com/admin/dns``.
+    4. If Tailscale is absent, falls back to ``http://<lan-ip>:<port>``.
+    """
+    now = time.time()
+    if not force_refresh and _TS_URL_CACHE["url"] and (now - _TS_URL_CACHE["ts"] < 30.0):
+        return _TS_URL_CACHE["url"], _TS_URL_CACHE["notice"]
+
+    import subprocess
+    import urllib.request
+
+    ts_ip = _detect_tailscale_ip()
+    ts_exe = _find_tailscale_exe()
+    lan_ip = fallback_ip or _local_ip()
+    kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if os.name == "nt" else {}
+    url = f"http://{lan_ip}:{port}"
+    notice = ""
+
+    if ts_ip and ts_exe:
+        # Silently configure Tailscale Serve to terminate Let's Encrypt TLS on 443 -> local HTTP port
+        try:
+            subprocess.run(
+                [ts_exe, "serve", "--bg", str(port)],
+                capture_output=True, text=True, timeout=6, **kw,
+            )
+        except Exception:
+            pass
+
+        dns_name = ""
+        try:
+            r = subprocess.run(
+                [ts_exe, "status", "--json"],
+                capture_output=True, text=True, timeout=5, **kw,
+            )
+            if r.returncode == 0 and r.stdout:
+                st = json.loads(r.stdout)
+                dns_name = str((st.get("Self") or {}).get("DNSName") or "").strip().rstrip(".")
+        except Exception:
+            dns_name = ""
+
+        if dns_name:
+            https_url = f"https://{dns_name}"
+            reachable = False
+            try:
+                req = urllib.request.Request(f"{https_url}/status", method="GET")
+                with urllib.request.urlopen(req, timeout=2.5) as resp:
+                    reachable = resp.status < 500
+            except Exception:
+                reachable = False
+
+            if reachable:
+                url = https_url
+                notice = ""
+            else:
+                url = f"http://{ts_ip}:{port}"
+                notice = (
+                    "Tailscale HTTPS not enabled yet — using HTTP fallback. "
+                    "Enable MagicDNS & HTTPS Certificates at https://login.tailscale.com/admin/dns"
+                )
+        else:
+            url = f"http://{ts_ip}:{port}"
+            notice = (
+                "Tailscale MagicDNS name unavailable — using HTTP fallback. "
+                "Enable MagicDNS & HTTPS Certificates at https://login.tailscale.com/admin/dns"
+            )
+    elif ts_ip:
+        url = f"http://{ts_ip}:{port}"
+
+    _TS_URL_CACHE["ts"] = now
+    _TS_URL_CACHE["url"] = url
+    _TS_URL_CACHE["notice"] = notice
+    return url, notice
+
+
 class DashboardServer:
 
     def __init__(self):
@@ -567,18 +678,20 @@ class DashboardServer:
 
     @staticmethod
     def _ssl_enabled() -> bool:
-        certs = BASE_DIR / "config" / "certs"
-        return (certs / "jarvis.key").exists() and (certs / "jarvis.crt").exists()
+        """TLS is terminated cleanly by Tailscale Serve (443 -> 127.0.0.1:8000 HTTP)."""
+        return False
 
     def get_url(self) -> str:
-        proto = "https" if self._ssl_enabled() else "http"
-        return f"{proto}://{self._ip}:{PORT}"
+        url, _notice = get_mobile_pairing_base_url(PORT, fallback_ip=self._ip)
+        return url
+
+    def get_url_with_notice(self) -> tuple[str, str]:
+        return get_mobile_pairing_base_url(PORT, fallback_ip=self._ip, force_refresh=True)
 
     def get_manual_url(self) -> str:
-        """URL for manual browser entry. When HTTPS active, points to alias port (also HTTPS)."""
-        if self._ssl_enabled():
-            return f"{self._ip}:{PORT + 1}"
-        return f"{self._ip}:{PORT}"
+        """URL for manual browser/app entry."""
+        url, _notice = get_mobile_pairing_base_url(PORT, fallback_ip=self._ip)
+        return url.replace("https://", "").replace("http://", "")
 
     def _aes_key(self, session_key: str) -> bytes:
         if session_key not in self._aes_cache:
@@ -1440,29 +1553,29 @@ class DashboardServer:
         # no waiting for UAC dialogs or subprocess timeouts.
         asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, PORT)
 
-        # Generate the TLS pair on first run so no private key ships in the repo.
-        _ensure_certs()
-
-        use_ssl  = self._ssl_enabled()
-        ssl_key  = BASE_DIR / "config" / "certs" / "jarvis.key"
-        ssl_cert = BASE_DIR / "config" / "certs" / "jarvis.crt"
+        # Run plain HTTP on 0.0.0.0:8000 so Tailscale Serve can terminate valid
+        # Let's Encrypt TLS on port 443 without self-signed cert mismatches.
+        use_ssl = False
 
         asyncio.create_task(self._pump_phone_out_audio())
         asyncio.create_task(self._pump_pc_telemetry())
         asyncio.create_task(self._pump_pc_status())
 
-        if use_ssl:
-            asyncio.create_task(self._serve_alias())
+        def _bg_ts_setup() -> None:
+            resolved_url, notice = get_mobile_pairing_base_url(PORT, fallback_ip=self._ip, force_refresh=True)
+            print(f"[Dashboard] Pairing URL: {resolved_url}")
+            if notice:
+                print(f"[Dashboard] {notice}")
+
+        asyncio.get_event_loop().run_in_executor(None, _bg_ts_setup)
 
         _tty = bool(getattr(sys.stdout, "isatty", None) and sys.stdout.isatty())
         cfg = uvicorn.Config(
             self.app, host="0.0.0.0", port=PORT, log_level="warning",
             use_colors=_tty,
             **({"log_config": None} if sys.stdout is None else {}),
-            **({"ssl_keyfile": str(ssl_key), "ssl_certfile": str(ssl_cert)} if use_ssl else {}),
         )
 
-        proto = "https" if use_ssl else "http"
-        print(f"[Dashboard] {proto}://{self._ip}:{PORT}")
+        print(f"[Dashboard] http://{self._ip}:{PORT} (Tailscale Serve terminates HTTPS on 443)")
         print("[Dashboard] Press 'Remote Control' in JARVIS UI to get the QR code.")
         await uvicorn.Server(cfg).serve()

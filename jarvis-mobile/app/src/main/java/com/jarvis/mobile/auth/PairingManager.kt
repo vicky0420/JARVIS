@@ -116,11 +116,14 @@ class PairingManager(
             } else {
                 val uri = android.net.Uri.parse(text)
                 if (uri.scheme == "http" || uri.scheme == "https") {
+                    val uriHost = uri.host.orEmpty()
                     val tsIp = uri.getQueryParameter("tailscale_ip")?.trim().orEmpty()
-                    val host = tsIp.ifBlank { uri.host.orEmpty() }
-                    val port = if (uri.port > 0) uri.port else 8000
+                    // Preserve trusted Tailscale Serve *.ts.net HTTPS hostname when present
+                    val isTsNet = uriHost.endsWith(".ts.net", ignoreCase = true)
+                    val host = if (isTsNet) uriHost else tsIp.ifBlank { uriHost }
                     if (host.isNotBlank()) {
-                        secureStorage.serverUrl = "${uri.scheme}://$host:$port"
+                        val portPart = if (isTsNet && uri.port <= 0) "" else ":${if (uri.port > 0) uri.port else 8000}"
+                        secureStorage.serverUrl = "${uri.scheme}://$host$portPart"
                     }
                     uri.getQueryParameter("user_id")?.takeIf { it.isNotBlank() }?.let {
                         secureStorage.userId = it

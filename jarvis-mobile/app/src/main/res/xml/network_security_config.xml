@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 
-  Security Architecture:
-  Isolated development configuration allowing user-installed / self-signed certificates
-  strictly during debug builds without compromising production safety.
+<!--
+  Network security config for J.A.R.V.I.S Mobile:
+  - HTTPS strictly trusts standard Android system CAs (automatically trusting
+    Tailscale Serve Let's Encrypt *.ts.net certificates with zero custom pinning).
+  - Cleartext HTTP is permitted so users who haven't enabled Tailscale HTTPS yet
+    can fall back seamlessly to http://<tailscale-ip>:8000 or local LAN IPs.
 -->
 <network-security-config>
-    <!-- Base configuration for standard system CA certificates -->
-    <base-config cleartextTrafficPermitted="false">
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
 
-    <!-- Isolated development override for local testing -->
     <debug-overrides>
         <trust-anchors>
             <certificates src="system" />

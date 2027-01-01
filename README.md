@@ -2,7 +2,7 @@
 
 **Cross-Platform Personal AI Assistant — Windows Desktop + Android Companion**
 
-Built and maintained by **Vicky Konkati ([`@vicky0420`](https://github.com/vicky0420))**
+Built and maintained by **Vivek ([`@vicky0420`](https://github.com/vicky0420))**
 
 ---
 
@@ -16,16 +16,15 @@ You don't have to install Python, PyInstaller, Tailscale, or ADB manually — le
 3. **Open a new chat** in Antigravity and paste this exact prompt:
 
 ```text
-Clone https://github.com/vicky0420/JARVIS to my Windows PC and set up the **latest available release** (`releases/latest`) across both my PC and Android phone:
-1. Fetch the **latest GitHub Release** from `https://github.com/vicky0420/JARVIS/releases/latest` (via the GitHub Releases API) and download the newest `J.A.R.V.I.S-Setup.exe` and `J.A.R.V.I.S Mobile.apk` assets (always pick the latest version available, ignoring older release versions).
-2. Install and launch Tailscale on both my Windows PC and my USB-connected Android phone.
-3. Run the downloaded latest `J.A.R.V.I.S-Setup.exe` installer on my Windows PC (or run `.\setup_all.ps1` if setting up from source) and add a **J.A.R.V.I.S** shortcut on my Desktop.
-4. Install the downloaded latest `J.A.R.V.I.S Mobile.apk` onto my USB-connected Android phone via ADB (`adb install -r`).
-5. Launch J.A.R.V.I.S on both devices and guide me through signing in, verifying my Gemini API key, and scanning the QR pairing code.
+Clone https://github.com/vicky0420/JARVIS to my Windows PC and run .\setup_all.ps1 in PowerShell to:
+1. Install and launch Tailscale on both my PC and my USB-connected Android phone.
+2. Create a Python virtual environment, install requirements.txt, build dist\J.A.R.V.I.S\J.A.R.V.I.S.exe, and add a J.A.R.V.I.S shortcut on my Desktop.
+3. Install releases\J.A.R.V.I.S Mobile.apk onto my Android phone via ADB.
+4. Launch J.A.R.V.I.S on both devices and guide me through signing in, verifying my Gemini API key, and scanning the QR pairing code.
 ```
 
 4. **Approve the commands** Antigravity asks to run, then simply:
-   - Sign in to the same **Tailscale** account on both PC and phone.
+   - Sign in to the same **Tailscale** account on both PC and phone (enable **MagicDNS & HTTPS Certificates** at `https://login.tailscale.com/admin/dns` for trusted `*.ts.net` HTTPS — HTTP fallback over Tailscale IP works automatically if disabled).
    - Sign in to **J.A.R.V.I.S** (Email/Password or Google) — each account keeps its own private settings & API key automatically.
    - Enter your free **Gemini API key** (only on first login for each account).
    - Scan the **QR pairing code** from **J.A.R.V.I.S Mobile** — your Tailscale IP auto-fills and connects in one tap!
@@ -41,7 +40,7 @@ powershell -ExecutionPolicy Bypass -File .\setup_all.ps1
 
 ---
 
-## Hi, I'm Vicky Konkati
+## Hi, I'm Vivek
 
 I built **J.A.R.V.I.S** to turn my Windows PC and Android phone into a single, seamless voice-first workspace — fast enough for everyday automation, lightweight enough to run on my own hardware, and accessible anywhere over Tailscale.
 
@@ -97,4 +96,3 @@ J.A.R.V.I.S evolved step by step from a simple desktop script into a tightly con
 
 **Vivek (`vicky0420`)**
 GitHub: [https://github.com/vicky0420/JARVIS](https://github.com/vicky0420/JARVIS)
-Instagram: (https://www.instagram.com/vicky_konkati_04/?__pwa=1)

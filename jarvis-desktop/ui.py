@@ -3145,6 +3145,9 @@ class MainWindow(QMainWindow):
     _mute_sig        = pyqtSignal(bool)      # Thread-safe global Mute sync from Mobile/backend
     _quota_sig      = pyqtSignal(dict)       # Gemini API QuotaGuard snapshot
     _update_sig     = pyqtSignal(dict)       # GitHub Releases update check result
+    _upd_dlg_sig    = pyqtSignal(dict)       # Thread-safe manual check result for Updates dialog
+    _upd_prog_sig   = pyqtSignal(int)        # Thread-safe download progress (0..100)
+    _upd_err_sig    = pyqtSignal(str)        # Thread-safe download error message
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -6023,25 +6026,60 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         chk_btn = QPushButton("Check for Updates")
         inst_btn = QPushButton("Download && Install Update")
-        inst_btn.setEnabled(bool(self._latest_update_info.get("update_available") and self._latest_update_info.get("download_url")))
+        _has_upd = bool(self._latest_update_info.get("update_available") and self._latest_update_info.get("download_url"))
+        inst_btn.setVisible(_has_upd)
+        inst_btn.setEnabled(_has_upd)
         row.addWidget(chk_btn)
         row.addWidget(inst_btn)
         v.addLayout(row)
 
         def _refresh_ui(info: dict):
             self._on_update_checked(info)
-            status_lbl.setText(info.get("message") or f"You're up to date (v{_VER})")
-            notes_box.setPlainText(info.get("release_notes") or "No release notes available.")
-            inst_btn.setEnabled(bool(info.get("update_available") and info.get("download_url")))
+            has_win_upd = bool(info.get("update_available") and info.get("download_url"))
+            status_lbl.setText(info.get("message") or f"No updates available (v{_VER})")
+            notes_box.setPlainText(
+                info.get("release_notes")
+                or ("No update notes available." if not has_win_upd else "")
+            )
+            inst_btn.setVisible(has_win_upd)
+            inst_btn.setEnabled(has_win_upd)
             chk_btn.setEnabled(True)
             chk_btn.setText("Check for Updates")
+
+        def _on_prog(pct: int):
+            if pct < 0:
+                QApplication.instance().quit()
+                return
+            bar.setValue(pct)
+
+        def _on_err(err: str):
+            status_lbl.setText(f"Update failed: {err}")
+            inst_btn.setEnabled(True)
+            chk_btn.setEnabled(True)
+
+        self._upd_dlg_sig.connect(_refresh_ui)
+        self._upd_prog_sig.connect(_on_prog)
+        self._upd_err_sig.connect(_on_err)
 
         def _on_check():
             chk_btn.setEnabled(False)
             chk_btn.setText("Checking...")
+            inst_btn.setVisible(False)
             def _w():
-                info = check_for_updates()
-                QTimer.singleShot(0, lambda: _refresh_ui(info))
+                try:
+                    info = check_for_updates()
+                except Exception:
+                    info = {
+                        "ok": True,
+                        "update_available": False,
+                        "current_version": _VER,
+                        "latest_version": _VER,
+                        "release_notes": "",
+                        "download_url": "",
+                        "asset_name": "",
+                        "message": f"You're up to date (v{_VER})",
+                    }
+                self._upd_dlg_sig.emit(info)
             threading.Thread(target=_w, daemon=True).start()
 
         def _on_install():
@@ -6054,19 +6092,28 @@ class MainWindow(QMainWindow):
             status_lbl.setText("Downloading update...")
             def _prog(done: int, total: int):
                 pct = int((done / total) * 100) if total > 0 else 0
-                QTimer.singleShot(0, lambda p=pct: bar.setValue(p))
+                self._upd_prog_sig.emit(pct)
             def _w():
                 try:
                     path = download_update(dl_url, on_progress=_prog)
                     launch_installer(path)
-                    QTimer.singleShot(200, lambda: QApplication.instance().quit())
+                    self._upd_prog_sig.emit(100)
+                    self._upd_prog_sig.emit(-1)
                 except Exception as e:
-                    QTimer.singleShot(0, lambda err=str(e): (status_lbl.setText(f"Update failed: {err}"), inst_btn.setEnabled(True), chk_btn.setEnabled(True)))
+                    self._upd_err_sig.emit(str(e))
             threading.Thread(target=_w, daemon=True).start()
 
         chk_btn.clicked.connect(_on_check)
         inst_btn.clicked.connect(_on_install)
-        dlg.exec()
+        try:
+            dlg.exec()
+        finally:
+            try:
+                self._upd_dlg_sig.disconnect(_refresh_ui)
+                self._upd_prog_sig.disconnect(_on_prog)
+                self._upd_err_sig.disconnect(_on_err)
+            except Exception:
+                pass
 
     def _open_customize(self):
         cfg = _read_full_config()

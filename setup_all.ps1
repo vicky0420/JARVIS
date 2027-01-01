@@ -32,8 +32,12 @@ if (Test-Path $tsExe) {
     $tsIp = (& $tsExe ip -4 2>$null | Select-Object -First 1)
     if ($tsIp) {
         Write-Host "PC Tailscale IP: $tsIp" -ForegroundColor Green
+        Write-Host "Configuring Tailscale Serve (HTTPS on 443 -> local HTTP port 8000)..." -ForegroundColor Cyan
+        & $tsExe serve --bg 8000 2>$null | Out-Null
+        Write-Host "Tip: Enable MagicDNS & HTTPS Certificates at https://login.tailscale.com/admin/dns so Android trusts *.ts.net automatically (HTTP fallback works automatically if disabled)." -ForegroundColor Yellow
     } else {
         Write-Host "Please sign into Tailscale on your PC when the window opens." -ForegroundColor Yellow
+        Write-Host "Tip: After signing in, enable MagicDNS & HTTPS Certificates at https://login.tailscale.com/admin/dns." -ForegroundColor Yellow
     }
 }
 

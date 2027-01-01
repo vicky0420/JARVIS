@@ -82,14 +82,21 @@ object AppUpdater {
                     }
                 }
                 if (tag.isNotBlank() && isNewerVersion(tag, currentVersion)) {
-                    UpdateInfo(
-                        updateAvailable = true,
-                        currentVersion = currentVersion,
-                        latestVersion = tag.removePrefix("v").removePrefix("V"),
-                        releaseNotes = notes,
-                        apkDownloadUrl = apkUrl,
-                        message = "Update available: $tag"
-                    )
+                    if (apkUrl.isBlank()) {
+                        // Release exists for another platform (e.g., Windows-only EXE release)
+                        upToDate.copy(
+                            message = "You're up to date — no Android update available (v$currentVersion)"
+                        )
+                    } else {
+                        UpdateInfo(
+                            updateAvailable = true,
+                            currentVersion = currentVersion,
+                            latestVersion = tag.removePrefix("v").removePrefix("V"),
+                            releaseNotes = notes,
+                            apkDownloadUrl = apkUrl,
+                            message = "Update available: $tag"
+                        )
+                    }
                 } else {
                     upToDate.copy(
                         latestVersion = tag.removePrefix("v").removePrefix("V").ifBlank { currentVersion },

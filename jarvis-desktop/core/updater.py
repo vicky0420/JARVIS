@@ -105,6 +105,14 @@ def check_for_updates(
     notes = str(data.get("body") or "").strip()
     dl_url, asset_name = _pick_exe_asset(data.get("assets") or [])
     if tag and is_newer_version(tag, current_version):
+        if not dl_url:
+            # Release exists for another platform (e.g., Android-only APK release)
+            return {
+                **up_to_date,
+                "latest_version": current_version,
+                "release_notes": "",
+                "message": f"You're up to date — no Windows update available (v{current_version})",
+            }
         return {
             "ok": True,
             "update_available": True,
